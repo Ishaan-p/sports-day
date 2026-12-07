@@ -93,7 +93,8 @@ window.SD = window.SD || {};
           <button class="btn on-dark" data-act="checkout">${icon('logout')}<span>Check out</span></button>
         </div>
       </header>
-      ${st.checkIn.note ? `<div class="st-note">${icon('radio')} ${esc(st.checkIn.note)}</div>` : ''}
+      ${st.lastError && SD.cloud.configured() ? `<div class="st-note bad">${icon('alert')}<span><b>Not reaching HQ:</b> ${esc(st.lastError)} Results are safe on this ${APP ? 'device' : 'browser'} and send by themselves once it works.</span><button class="btn ghost sm" data-act="retry">Try now</button></div>` : ''}
+      ${st.checkIn.note && !st.checkIn.confirmed ? `<div class="st-note">${icon('radio')} ${esc(st.checkIn.note)}${st.lastError ? '' : ' Retrying by itself.'}</div>` : ''}
       <div class="st-body">
         <nav class="st-rail" aria-label="Station events">
           <div class="rail-h">${esc(s.where)} · ${events().length} events</div>
@@ -232,25 +233,49 @@ window.SD = window.SD || {};
       if (st.pendingCheckout === pc) { st.pendingCheckout = null; save(); }
     } catch (e) { /* tried again at the next sync */ }
   }
+  // While someone is typing or a dialog is open, background syncing must not redraw the screen.
+  const busy = () => SD.ui.modalOpen() || (!!document.activeElement && root().contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
+  let lastBeat = 0;
+  // A check-in made while HQ could not be reached is confirmed as soon as it can (as the app does).
+  async function confirmCheckin() {
+    const ci = st.checkIn;
+    try {
+      await SD.cloud.call('checkin', { station: ci.station, teacher: ci.teacher, device: st.deviceName, deviceUid: st.deviceUid, pending: pending().length, configVersion: config().version, appVersion: APP_VERSION }, 15000);
+      if (st.checkIn === ci) { ci.confirmed = true; ci.note = ''; }
+    } catch (err) {
+      if (err.info && err.info.held) { ci.note = err.message; return; }
+      throw err;
+    }
+  }
+  // One pass: report a pending check-out, confirm the check-in, send waiting files, say "still here".
   async function sync(quiet) {
-    if (st.pendingCheckout) await sendCheckout();
-    if (syncing || !pending().length) return;
-    if (!SD.cloud.configured()) { if (!quiet) toast('Not connected to the Google Sheet. Use the QR code or the CSV file.', 'bad'); return; }
+    if (syncing) return;
+    if (!SD.cloud.configured()) { if (!quiet) toast('Not connected to the Google Sheet. Settings › Connection to HQ, or use the QR code.', 'bad'); return; }
     syncing = true;
     try {
-      const files = pending().map((f) => st.payloads[f.eventId]);
-      const r = await SD.cloud.call('submit', { files, source: APP ? 'Wi-Fi sync' : 'Backup station', device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn ? st.checkIn.teacher : '', station: st.checkIn ? st.checkIn.station : '', pending: files.length, configVersion: config().version, appVersion: APP_VERSION });
-      r.results.forEach((x, i) => {
-        const f = st.files[files[i].eventId];
-        if (f && f.version === files[i].version && x.outcome !== 'rejected') { f.sync = 'sent'; f.sentAt = Date.now(); }
-      });
-      save();
-      toast(`Sent ${files.length} file${files.length === 1 ? '' : 's'} to HQ`);
+      if (st.pendingCheckout) await sendCheckout();
+      if (st.checkIn && !st.checkIn.confirmed) await confirmCheckin();
+      const files = pending().map((f) => st.payloads[f.eventId]).filter(Boolean);
+      if (files.length) {
+        const r = await SD.cloud.call('submit', { files, source: APP ? 'Wi-Fi sync' : 'Backup station', device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn ? st.checkIn.teacher : '', station: st.checkIn ? st.checkIn.station : '', pending: files.length, configVersion: config().version, appVersion: APP_VERSION });
+        r.results.forEach((x, i) => {
+          const f = st.files[files[i].eventId];
+          if (f && f.version === files[i].version && x.outcome !== 'rejected') { f.sync = 'sent'; f.sentAt = Date.now(); }
+        });
+        toast(`Sent ${files.length} file${files.length === 1 ? '' : 's'} to HQ`);
+      } else if (st.checkIn && st.checkIn.confirmed && Date.now() - lastBeat > 55000) {
+        await SD.cloud.call('heartbeat', { device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn.teacher, station: st.checkIn.station, pending: 0, configVersion: config().version, appVersion: APP_VERSION }, 15000);
+        lastBeat = Date.now();
+      }
+      st.lastError = '';
     } catch (e) {
+      st.lastError = e.message;
+      st.lastErrorAt = Date.now();
       if (!quiet) toast(e.message, 'bad');
     } finally {
       syncing = false;
-      if (st.checkIn) render();
+      save();
+      if (st.checkIn && !busy()) render();
       refreshOutbox();
     }
   }
@@ -420,6 +445,7 @@ window.SD = window.SD || {};
         st.current = null;
         selStation = null;
         save(); render();
+        if (confirmed) sync(true);
       }
       if (act === 'checkout') {
         const n = pending().length;
@@ -436,9 +462,11 @@ window.SD = window.SD || {};
       if (act === 'discard') { delete st.drafts[curEv().id]; save(); render(); }
       if (act === 'outbox') openOutbox();
       if (act === 'settings') askPin();
+      if (act === 'retry') sync(false);
     });
     window.addEventListener('online', () => sync(true));
-    setInterval(() => { if (navigator.onLine) sync(true); }, 60000);
+    setInterval(() => { if (navigator.onLine) sync(true); }, 30000);
+    setTimeout(() => sync(true), 1500);
   }
 
   SD.station = { render, bind, state: st };

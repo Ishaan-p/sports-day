@@ -617,6 +617,9 @@ window.SD = window.SD || {};
           if (!SD.cloud.configured()) { toast('Fill in both the URL and the access code.', 'bad'); return; }
           await SD.cloud.call('hello', {}, 20000);
           toast('Connected to the Google Sheet');
+          if (await SD.cloud.stationCodeWorks() === false) {
+            modal({ tone: 'warn', icon: 'alert', title: 'The Sheet is running old code', body: '<p>Your access code works, but the live web app does not accept the data-entry website yet, so iPads using the website cannot check in or send results.</p><ol><li>Apps Script: paste the newest <b>Code.gs</b> and press <b>Save</b>.</li><li><b>Deploy › Manage deployments</b> › ✏️ › Version: <b>New version</b> › <b>Deploy</b>.</li></ol><p class="muted sm">Use Manage deployments, not New deployment: a new deployment gets a different URL.</p>', actions: [{ label: 'OK', kind: 'primary' }] });
+          }
           await SD.hqdb.pull();
         }
         if (act === 'cl-forget') { SD.cloud.save('', ''); toast('Disconnected. This computer keeps its copy of the results.'); }

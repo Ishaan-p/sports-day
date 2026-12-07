@@ -84,6 +84,16 @@ window.SD = window.SD || {};
     setupText: () => JSON.stringify({ k: 'JCSD-SETUP', url: cloudCfg.url, token: cloudCfg.token }),
     // A link to this website that connects a browser (e.g. a school iPad without the app) and opens the backup station.
     joinLink: () => location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html#join=' + encodeURIComponent(JSON.stringify({ k: 'JCSD-JOIN', u: cloudCfg.url, t: cloudCfg.token })),
+    // Does the live web app accept the website's built-in station code? (No = it still runs old code.)
+    async stationCodeWorks() {
+      const c = window.JCSD_CONNECTION;
+      if (!c || !c.url) return null;
+      try {
+        const res = await fetch(c.url, { method: 'POST', redirect: 'follow', cache: 'no-store', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'hello', token: c.token }) });
+        const d = await res.json();
+        return !!d.ok;
+      } catch (e) { return null; }
+    },
     async call(action, body, timeoutMs) {
       if (!cloud.configured()) throw new Error('Not connected to the Google Sheet. Add the web app URL on the Setup page.');
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
