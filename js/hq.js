@@ -144,7 +144,8 @@ window.SD = window.SD || {};
           <td>${ci ? `<span class="chip ok">${icon('ipad')}${esc(ci.device)}</span>${dev && dev.pending ? ` <span class="chip warn">${dev.pending} waiting</span>` : ''}${stale ? ' <span class="chip warn" title="This iPad has different setup data">Old setup</span>' : ''}` : (out ? `<span class="chip warn">${icon('logout')}Checked out · ${esc(out.device)} · ${clock(out.lastSeen)}</span>${out.pending ? ` <span class="chip warn">${out.pending} waiting</span>` : ''}` : '<span class="chip">Not checked in</span>')}</td>
           <td class="num">${all ? `${got} event${got === 1 ? '' : 's'}` : `${got}/${evs.length}`}${due ? ` <span class="chip warn">${due} due</span>` : ''}</td>
           <td>${dev ? clock(dev.lastSeen) : out ? clock(out.lastSeen) : '–'}</td></tr>`;
-      }).join('')}</tbody></table></div>`;
+      }).join('')}
+      ${Object.keys(s.checkins || {}).filter((id) => !C().stations.some((x) => x.id === id)).map((id) => `<tr><td><b>${esc(id)}</b> <span class="chip warn" title="This station is not in this computer's setup. Setup › Load from the Google Sheet.">Not in this setup</span></td><td>${esc(s.checkins[id].teacher)}</td><td><span class="chip ok">${icon('ipad')}${esc(s.checkins[id].device)}</span></td><td class="num">–</td><td>${clock(s.checkins[id].since)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function recordsCard(recs) {
     return `<div class="card-h"><h3>New school records</h3><button class="link" data-page="records">All records</button></div>

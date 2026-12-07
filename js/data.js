@@ -67,7 +67,10 @@ window.SD = window.SD || {};
   };
 
   /* ---------- Google Sheet connection ---------- */
-  let cloudCfg = store.get('jcsd-cloud', { url: '', token: '' });
+  // The data-entry app (entry.html) connects by itself with the built-in station connection (data/connection.js).
+  // HQ always uses the access code typed on its Setup page.
+  const builtin = window.SD_ENTRY_APP && window.JCSD_CONNECTION && window.JCSD_CONNECTION.url ? window.JCSD_CONNECTION : null;
+  let cloudCfg = store.get('jcsd-cloud', null) || (builtin ? { url: builtin.url, token: builtin.token } : { url: '', token: '' });
   const cloud = {
     configured: () => !!(cloudCfg.url && cloudCfg.token),
     settings: () => Object.assign({}, cloudCfg),
