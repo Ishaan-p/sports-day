@@ -138,7 +138,14 @@ window.SD = window.SD || {};
     },
     epoch: () => store.get('jcsd-epoch', null),
     async login(user, password, device) {
-      const d = await cloud.post({ action: 'login', user: String(user || '').trim().toLowerCase(), password: String(password || ''), device: device || '' }, 30000);
+      let d;
+      try {
+        d = await cloud.post({ action: 'login', user: String(user || '').trim().toLowerCase(), password: String(password || ''), device: device || '' }, 30000);
+      } catch (e) {
+        // The old backend has no sign-in and answers every request with this message.
+        if (/Scan the setup QR code/.test(e.message)) throw new Error('The Google Sheet is still running the old code, so nobody can sign in yet. In Apps Script: paste the new Code.gs, Save, then Deploy › Manage deployments › ✏️ › Version: New version › Deploy.');
+        throw e;
+      }
       // The session is valid for about 20 hours from the Sheet's clock; use this device's clock for the same length.
       authApi.set({ session: d.session, user: d.user, role: d.role, station: d.station, name: d.name, expires: Date.now() + (d.expires - d.serverTime) - 60000 });
       return authApi.get();
