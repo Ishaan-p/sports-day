@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sports Day Entry</title>
+<meta name="theme-color" content="#0d3a2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sports Day">
+<link rel="manifest" href="entry.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="entry-app">
+<!-- The data-entry app (the iPad app's flow) in a browser. HQ's dashboard is index.html. -->
+<main id="view-station" class="view">
+  <div class="web-station"><div class="st-app" id="station-app"></div></div>
+</main>
+<div id="modal-root" hidden></div>
+<div id="toast-root" class="toasts" aria-live="polite"></div>
+<noscript>This page needs JavaScript.</noscript>
+<script>window.SD_ENTRY_APP = true;</script>
+<script src="vendor/qrcode.min.js"></script>
+<script src="vendor/jsQR.min.js"></script>
+<script src="js/core.js"></script>
+<script src="data/default-config.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/data.js"></script>
+<script src="js/entry.js"></script>
+<script src="js/station.js"></script>
+<script src="js/entry-app.js"></script>
+</body>
+</html>

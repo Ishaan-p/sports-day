@@ -1,0 +1,1017 @@
+/* JC Sports Day core rules.
+   One file shared by the HQ website, the browser backup station and the Google Sheets backend
+   (tools/build.js copies it into backend/Code.gs). The iPad app implements the same rules in Swift
+   (ios/SportsDay/Core); tests/vectors.json is checked by both test suites so they never drift apart.
+   Written in plain ES2017 so it also runs inside Google Apps Script. */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.JCSD = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var SCHEMA = 2;
+  var US = '\u001f';
+  var RS = '\u001e';
+  var STATUSES = ['Main', 'Reserve', 'Saviour', 'None'];
+  var GENDERS = [
+    { id: 'girls', label: 'Girls', csv: 'Female' },
+    { id: 'boys', label: 'Boys', csv: 'Male' },
+  ];
+  var DEFAULT_HOUSES = [
+    { id: 'F', name: 'Fihri', color: '#2e8b57' },
+    { id: 'G', name: 'Gibran', color: '#2f6fd1' },
+    { id: 'M', name: 'Majid', color: '#c99312' },
+    { id: 'S', name: 'Sina', color: '#c8413b' },
+  ];
+  var DEFAULT_FORMS = ['F1', 'F2', 'F3', 'G1', 'G2', 'G3', 'M1', 'M2', 'M3', 'S1', 'S2', 'S3'];
+  var DEFAULT_YEARS = [
+    { id: '7', label: 'Year 7', short: 'Y7', cls: '7', csv: '7' },
+    { id: '8', label: 'Year 8', short: 'Y8', cls: '8', csv: '8' },
+    { id: '9', label: 'Year 9', short: 'Y9', cls: '9', csv: '9' },
+    { id: '10', label: 'Year 10', short: 'Y10', cls: '10', csv: '10' },
+    { id: '11', label: 'Year 11', short: 'Y11', cls: '11', csv: '11' },
+    { id: '12', label: 'Years 12–13', short: 'Y12–13', cls: '12/13', csv: 'Sixth Form' },
+  ];
+  var DEFAULT_TABLE = [10, 8, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1];
+  var FIELD_WORDS = ['jump', 'javelin', 'shot', 'discus', 'throw', 'hammer', 'vault'];
+
+  /* ------------------------------------------------------------------ hashing */
+  // FNV-1a 32-bit over the UTF-8 bytes of a string, as 8 lowercase hex digits.
+  function fnv1a(str) {
+    var h = 0x811c9dc5;
+    function add(b) { h ^= b; h = Math.imul(h, 0x01000193); }
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        var d = str.charCodeAt(i + 1);
+        if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+      }
+      if (c < 0x80) add(c);
+      else if (c < 0x800) { add(0xc0 | (c >> 6)); add(0x80 | (c & 63)); }
+      else if (c < 0x10000) { add(0xe0 | (c >> 12)); add(0x80 | ((c >> 6) & 63)); add(0x80 | (c & 63)); }
+      else { add(0xf0 | (c >> 18)); add(0x80 | ((c >> 12) & 63)); add(0x80 | ((c >> 6) & 63)); add(0x80 | (c & 63)); }
+    }
+    return ('0000000' + (h >>> 0).toString(16)).slice(-8);
+  }
+
+  /* ------------------------------------------------------------------ marks */
+  // A mark is an integer (hundredths of a second for track, centimetres for field),
+  // 'X' for a foul (field only), or null for no mark. NaN means "could not read what was typed".
+  function twoDigits(h) { return h ? Number((h + '0').slice(0, 2)) : 0; }
+  function parseMark(kind, raw) {
+    var s = String(raw == null ? '' : raw)
+      .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 0x660); })
+      .replace(/[\u06f0-\u06f9]/g, function (d) { return String(d.charCodeAt(0) - 0x6f0); })
+      .replace(/[\u066b\u060c]/g, '.')
+      .trim().replace(/,/g, '.').replace(/\s*(m|s|sec|secs)$/i, '');
+    if (!s) return null;
+    if (/^x$/i.test(s)) return kind === 'field' ? 'X' : NaN;
+    var m;
+    if (kind === 'track') {
+      m = s.match(/^(\d{1,2}):(\d{1,2})(?:\.(\d{1,2}))?$/);
+      if (m && Number(m[2]) < 60) return (Number(m[1]) * 60 + Number(m[2])) * 100 + twoDigits(m[3]);
+      m = s.match(/^(\d{1,2})\.(\d{2})\.(\d{1,2})$/);
+      if (m && Number(m[2]) < 60) return (Number(m[1]) * 60 + Number(m[2])) * 100 + twoDigits(m[3]);
+      m = s.match(/^(\d{1,4})(?:\.(\d{1,2}))?$/);
+      if (m) return Number(m[1]) * 100 + twoDigits(m[2]);
+      return NaN;
+    }
+    m = s.match(/^(\d{1,3})(?:\.(\d{1,2}))?$/);
+    return m ? Number(m[1]) * 100 + twoDigits(m[2]) : NaN;
+  }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function decimal(v) { return Math.floor(v / 100) + '.' + pad2(v % 100); }
+  function clock(v) {
+    var mins = Math.floor(v / 6000);
+    var rest = v - mins * 6000;
+    return mins + ':' + pad2(Math.floor(rest / 100)) + '.' + pad2(rest % 100);
+  }
+  // For people: "15.01s", "3:07.32", "4.05 m", "✕", "–".
+  function formatMark(kind, v) {
+    if (v === null || v === undefined) return '–';
+    if (v === 'X') return '✕';
+    if (!isNum(v)) return '?';
+    if (kind === 'track') return v < 6000 ? decimal(v) + 's' : clock(v);
+    return decimal(v) + ' m';
+  }
+  // For an editable text box (parses back to the same value).
+  function rawMark(kind, v) {
+    if (v === null || v === undefined) return '';
+    if (v === 'X') return 'X';
+    if (!isNum(v)) return '';
+    if (kind === 'track') return v < 6000 ? decimal(v) : clock(v);
+    return decimal(v);
+  }
+  // For CSV cells: seconds or metres with two decimals, "X" for a foul.
+  function csvMark(v) {
+    if (v === null || v === undefined) return '';
+    if (v === 'X') return 'X';
+    return isNum(v) ? decimal(v) : '';
+  }
+  function encMark(v) { return v === null || v === undefined ? '' : v === 'X' ? 'X' : String(v); }
+
+  /* ------------------------------------------------------------------ names */
+  function cleanName(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, ''); }
+  function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  /* ------------------------------------------------------------------ ranking */
+  function bestOf(kind, row) {
+    if (row.status === 'None') return null;
+    var best = null;
+    for (var i = 0; i < row.m.length; i++) {
+      var v = row.m[i];
+      if (!isNum(v) || v <= 0) continue;
+      if (best === null || (kind === 'track' ? v < best : v > best)) best = v;
+    }
+    return best;
+  }
+  // Competition ranking: ties share a place and the next place is skipped (1, 2, 2, 4).
+  function rank(kind, rows) {
+    var out = rows.map(function (r, i) {
+      return { form: r.form, status: r.status, student: r.student || null, name: r.name || '', m: r.m.slice(), best: bestOf(kind, r), place: null, index: i };
+    });
+    var valid = out.filter(function (r) { return r.best !== null; });
+    valid.sort(function (a, b) { return (kind === 'track' ? a.best - b.best : b.best - a.best) || a.index - b.index; });
+    for (var i = 0; i < valid.length; i++) {
+      valid[i].place = i > 0 && valid[i - 1].best === valid[i].best ? valid[i - 1].place : i + 1;
+    }
+    return { rows: out, podium: valid, entrants: valid.length };
+  }
+  function beatsRecord(kind, best, record) {
+    if (!record || !isNum(record.value) || !isNum(best)) return false;
+    return kind === 'track' ? best < record.value : best > record.value;
+  }
+  function recordCheck(kind, ranked, record) {
+    var w = ranked.podium[0];
+    return w && beatsRecord(kind, w.best, record) ? { row: w, old: record } : null;
+  }
+  function pointsFor(place, entrants, scoring) {
+    if (!place) return 0;
+    var sc = scoring || { mode: 'entrants', table: DEFAULT_TABLE };
+    if (sc.mode === 'table') {
+      var t = sc.table && sc.table.length ? sc.table : DEFAULT_TABLE;
+      return Number(t[Math.min(place, t.length) - 1]) || 0;
+    }
+    return Math.max(0, entrants - place + 1);
+  }
+
+  /* ------------------------------------------------------------------ validation */
+  // Same messages on the iPad (Swift) and the website. Errors block saving; warnings ask "save anyway?".
+  function validate(kind, rows, record, labelFor) {
+    var errors = [];
+    var warnings = [];
+    var seen = {};
+    var any = false;
+    var rec = record && isNum(record.value) ? record.value : null;
+    rows.forEach(function (r, ri) {
+      var L = labelFor(r, ri);
+      var hasMark = r.m.some(function (v) { return v !== null && v !== undefined; });
+      if (r.m.some(function (v) { return typeof v === 'number' && !isFinite(v); })) {
+        errors.push(kind === 'track'
+          ? L + ': type the time like 15.01 or 3:07.32.'
+          : L + ': type the distance in metres, like 4.05, or tap X for a foul.');
+      }
+      if (r.m.some(function (v) { return v === 0; })) {
+        errors.push(kind === 'track' ? L + ': a time of 0 is not possible.' : L + ': 0 is not a distance. Tap X for a foul instead.');
+      }
+      if (r.status === 'None' && hasMark) errors.push(L + ': marked "did not compete" but has a result. Pick who competed or clear the result.');
+      if (r.status === 'Saviour' && !cleanName(r.name) && hasMark) errors.push(L + ': type or pick the name of the student who stood in.');
+      else if (r.status !== 'None' && r.status !== 'Saviour' && hasMark && !cleanName(r.name) && !r.student) errors.push(L + ": type the student's name.");
+      if (r.status !== 'None' && hasMark) any = true;
+      var key = r.student ? 'id:' + r.student : 'nm:' + cleanName(r.name).toLowerCase();
+      if (r.status !== 'None' && hasMark && key !== 'nm:') {
+        if (seen[key]) errors.push(cleanName(r.name) + ' is entered for both ' + seen[key] + ' and ' + L + '.');
+        else seen[key] = L;
+      }
+      r.m.forEach(function (v) {
+        if (!isNum(v) || v <= 0) return;
+        if (kind === 'track') {
+          if (rec !== null && v < rec * 0.85) warnings.push(L + ': ' + formatMark(kind, v) + ' is far faster than the school record (' + formatMark(kind, rec) + '). Check the time.');
+          else if (rec !== null && v > rec * 2.2) warnings.push(L + ': ' + formatMark(kind, v) + ' is very slow for this race. Check the time.');
+          else if (rec === null && (v < 500 || v > 120000)) warnings.push(L + ': ' + formatMark(kind, v) + ' looks unusual. Check the time.');
+        } else {
+          var cm = Math.round(v / 100);
+          if (rec !== null && v > rec * 1.3 && cm >= rec * 0.3 && cm <= rec * 1.3) warnings.push(L + ': ' + decimal(v) + ' m looks like centimetres. Did you mean ' + decimal(cm) + ' m?');
+          else if (rec !== null && v > rec * 1.25) warnings.push(L + ': ' + formatMark(kind, v) + ' is well past the school record (' + formatMark(kind, rec) + '). Check the measurement.');
+          else if (rec !== null && v < rec * 0.15) warnings.push(L + ': ' + formatMark(kind, v) + ' is unusually short. Check the measurement.');
+          else if (rec === null && v > 10000) warnings.push(L + ': ' + formatMark(kind, v) + ' looks unusual. Check the measurement.');
+        }
+      });
+    });
+    if (!any) errors.push('Enter at least one result before saving.');
+    return { errors: errors, warnings: warnings };
+  }
+
+  /* ------------------------------------------------------------------ result files (payloads) */
+  // A row with no name and no marks (e.g. a form nobody ran for) is stored as "did not compete".
+  function hasAnyMark(r) { return r.m.some(function (v) { return v === 'X' || isNum(v); }); }
+  function cleanRows(rows) {
+    return rows.map(function (r) {
+      var none = r.status === 'None' || (r.status === 'Saviour' && !cleanName(r.name) && !r.student && !hasAnyMark(r));
+      return {
+        form: String(r.form),
+        status: none ? 'None' : STATUSES.indexOf(r.status) >= 0 ? r.status : 'None',
+        student: none ? null : r.student ? String(r.student) : null,
+        name: none ? '' : cleanName(r.name),
+        m: r.m.map(function (v) { return none ? null : v === 'X' ? 'X' : isNum(v) ? Math.round(v) : null; }),
+      };
+    });
+  }
+  // What the checksum covers: every fact about the result. Names of listed students are display-only.
+  function canonical(p) {
+    var head = ['JCSD2', p.eventId, String(p.version), p.device, p.teacher || '', String(p.savedAt)].join(US);
+    var body = p.rows.map(function (r) {
+      return [r.form, r.status, r.student ? 'id:' + r.student : 'nm:' + (r.name || '')].concat(r.m.map(encMark)).join(US);
+    }).join(RS);
+    return head + RS + body;
+  }
+  function hashPayload(p) { return fnv1a(canonical(p)); }
+  function makePayload(meta, rows) {
+    var p = {
+      kind: 'jcsd-result',
+      schema: SCHEMA,
+      id: meta.eventId + '@' + meta.device + '#v' + meta.version,
+      eventId: meta.eventId,
+      version: meta.version,
+      device: meta.device,
+      deviceUid: meta.deviceUid || '',
+      teacher: meta.teacher || '',
+      station: meta.station || '',
+      savedAt: Math.round(meta.savedAt),
+      configVersion: meta.configVersion || '',
+      appVersion: meta.appVersion || '',
+      flags: (meta.flags || []).slice(),
+      rows: cleanRows(rows),
+      hash: '',
+    };
+    p.hash = hashPayload(p);
+    return p;
+  }
+  function verifyPayload(p) {
+    if (!p || typeof p !== 'object') return { ok: false, reason: 'Not a result file.' };
+    if (p.kind !== 'jcsd-result') return { ok: false, reason: 'Not a Sports Day result file.' };
+    if (typeof p.eventId !== 'string' || !p.eventId) return { ok: false, reason: 'Missing event.' };
+    if (!(p.version >= 1) || Math.floor(p.version) !== p.version) return { ok: false, reason: 'Bad version number.' };
+    if (typeof p.device !== 'string' || !p.device) return { ok: false, reason: 'Missing device name.' };
+    if (!isNum(p.savedAt)) return { ok: false, reason: 'Missing save time.' };
+    if (!Array.isArray(p.rows) || !p.rows.length) return { ok: false, reason: 'No result rows.' };
+    for (var i = 0; i < p.rows.length; i++) {
+      var r = p.rows[i];
+      if (!r || STATUSES.indexOf(r.status) < 0 || !Array.isArray(r.m)) return { ok: false, reason: 'Row ' + (i + 1) + ' is damaged.' };
+      for (var j = 0; j < r.m.length; j++) {
+        var v = r.m[j];
+        if (!(v === null || v === 'X' || (isNum(v) && Math.floor(v) === v && v >= 0))) return { ok: false, reason: 'Row ' + (i + 1) + ' has a damaged mark.' };
+      }
+    }
+    if (hashPayload(p) !== p.hash) return { ok: false, reason: 'Checksum does not match. The file was changed or damaged.' };
+    return { ok: true, reason: '' };
+  }
+
+  /* ------------------------------------------------------------------ merging (the database rule) */
+  // Idempotent and order-independent: the newest version of each event wins, exact copies are ignored,
+  // and two devices saving the same version number is flagged for review. Nothing is ever thrown away:
+  // every accepted version stays in the event's history.
+  function histOf(p, source, at) {
+    return { id: p.id, version: p.version, device: p.device, teacher: p.teacher, savedAt: p.savedAt, source: source, receivedAt: at, hash: p.hash, flags: p.flags || [], rows: p.rows };
+  }
+  function entryOf(p, source, at, history, conflict) {
+    var e = {};
+    for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) e[k] = p[k];
+    e.source = source;
+    e.receivedAt = at;
+    e.conflict = !!conflict;
+    e.history = history;
+    return e;
+  }
+  function stripEntry(e) {
+    return makePayloadFrom(e);
+  }
+  function makePayloadFrom(e) {
+    return { kind: 'jcsd-result', schema: e.schema || SCHEMA, id: e.id, eventId: e.eventId, version: e.version, device: e.device, deviceUid: e.deviceUid || '', teacher: e.teacher || '', station: e.station || '', savedAt: e.savedAt, configVersion: e.configVersion || '', appVersion: e.appVersion || '', flags: e.flags || [], rows: e.rows, hash: e.hash };
+  }
+  // Several devices may record the same event (any station can open any event). Each device's newest
+  // file is kept, and the event's results are combined row by row: a form (or, in trials, a student)
+  // recorded on only one device is simply taken; the same form recorded differently on two devices is a
+  // clash, shown for review with every version (the latest save is used meanwhile, an HQ correction settles it).
+  function devKey(p) { return (p.deviceUid || '') + '|' + p.device; }
+  function newerThan(a, b) { return a.version > b.version || (a.version === b.version && a.savedAt > b.savedAt); }
+  function rowKey(r, mode) {
+    if (mode !== 'students') return 'f:' + r.form;
+    return r.student ? 'id:' + r.student : 'nm:' + norm(r.name) + '|' + r.form;
+  }
+  function rowSig(r) { return [r.status, r.student ? 'id:' + r.student : 'nm:' + norm(r.name)].concat(r.m.map(encMark)).join(US); }
+  function payloadsOf(e) {
+    if (!e) return [];
+    var by = e.byDevice;
+    if (by && Object.keys(by).length) return Object.keys(by).map(function (k) { return by[k]; });
+    return [makePayloadFrom(e)];
+  }
+  function combine(payloads, mode) {
+    var order = [], cands = {};
+    var list = payloads.slice().sort(function (a, b) { return b.savedAt - a.savedAt; }); // newest first
+    list.forEach(function (p) {
+      p.rows.forEach(function (r) {
+        var k = rowKey(r, mode);
+        if (!cands[k]) { cands[k] = []; order.push(k); }
+        cands[k].push({ p: p, r: r });
+      });
+    });
+    var rows = [], clashes = [];
+    order.forEach(function (k) {
+      var all = cands[k];
+      var marked = all.filter(function (c) { return hasAnyMark(c.r); });
+      if (marked.length <= 1) { rows.push((marked[0] || all[0]).r); return; }
+      var sigs = {};
+      marked.forEach(function (c) { sigs[rowSig(c.r)] = true; });
+      rows.push(marked[0].r); // newest save is used until someone settles it
+      if (Object.keys(sigs).length > 1 && !/^HQ/.test(marked[0].p.device)) {
+        clashes.push({ key: k, form: marked[0].r.form, options: marked.map(function (c) { return { device: c.p.device, teacher: c.p.teacher || '', savedAt: c.p.savedAt, version: c.p.version, row: c.r }; }) });
+      }
+    });
+    if (mode !== 'students') {
+      var pos = {};
+      list[0].rows.forEach(function (r, i) { pos[rowKey(r, mode)] = i; });
+      rows = rows.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
+        var pa = pos[rowKey(a.r, mode)], pb = pos[rowKey(b.r, mode)];
+        return (pa === undefined ? 1e6 + a.i : pa) - (pb === undefined ? 1e6 + b.i : pb);
+      }).map(function (x) { return x.r; });
+    }
+    return { rows: rows, clashes: clashes };
+  }
+  // The rows to score and show. Several devices: the combined rows. One device: its own file.
+  function rowsOf(e) { return e.merged || e.rows; }
+  function mergeInto(db, p, source, receivedAt, mode) {
+    var v = verifyPayload(p);
+    var log = { at: receivedAt, source: source, id: p && p.id || '', eventId: p && p.eventId || '', version: p && p.version || 0, device: p && p.device || '', teacher: p && p.teacher || '', outcome: '', reason: '' };
+    var outcome;
+    if (!v.ok) {
+      outcome = 'rejected';
+      log.reason = v.reason;
+    } else {
+      var cur = db.results[p.eventId];
+      if (!cur) {
+        var first = entryOf(p, source, receivedAt, [histOf(p, source, receivedAt)], false);
+        first.byDevice = {};
+        first.byDevice[devKey(p)] = makePayloadFrom(p);
+        db.results[p.eventId] = first;
+        outcome = 'new';
+      } else {
+        var by = {};
+        payloadsOf(cur).forEach(function (q) { var k = devKey(q), o = by[k]; if (!o || newerThan(q, o)) by[k] = q; });
+        var seen = function (h) { return h.hash === p.hash && h.version === p.version; };
+        var k = devKey(p);
+        if (Object.keys(by).some(function (x) { return seen(by[x]); })) {
+          outcome = 'duplicate';
+        } else if (cur.history.some(seen) || (by[k] && !newerThan(p, by[k]))) {
+          if (!cur.history.some(seen)) cur.history.push(histOf(p, source, receivedAt));
+          cur.history.sort(function (a, b) { return a.version - b.version || a.savedAt - b.savedAt; });
+          outcome = 'older';
+        } else {
+          var had = !!by[k];
+          by[k] = makePayloadFrom(p);
+          var keys = Object.keys(by);
+          var top = by[keys[0]];
+          keys.forEach(function (x) { if (newerThan(by[x], top)) top = by[x]; });
+          var history = cur.history.concat([histOf(p, source, receivedAt)]);
+          var topSource = top === by[k] ? source : cur.source;
+          var topAt = top === by[k] ? receivedAt : cur.receivedAt;
+          var e = entryOf(top, topSource, topAt, history, false);
+          e.byDevice = by;
+          if (keys.length > 1) {
+            var c = combine(keys.map(function (x) { return by[x]; }), mode);
+            e.merged = c.rows;
+            e.clashes = c.clashes;
+            e.conflict = c.clashes.length > 0;
+            e.devices = keys.map(function (x) { return { device: by[x].device, teacher: by[x].teacher || '', version: by[x].version, savedAt: by[x].savedAt }; });
+            e.receivedAt = receivedAt;
+            var mine = c.clashes.some(function (cl) { return cl.options.some(function (o) { return o.device === p.device; }); });
+            outcome = mine ? 'conflict' : (had || /^HQ/.test(p.device)) ? 'updated' : 'combined';
+          } else outcome = 'updated';
+          db.results[p.eventId] = e;
+        }
+      }
+    }
+    log.outcome = outcome;
+    db.log.unshift(log);
+    return outcome;
+  }
+  var OUTCOME_TEXT = {
+    new: 'Added',
+    updated: 'Replaced older version',
+    combined: 'Combined with another device\'s results',
+    duplicate: 'Already had it, ignored',
+    older: 'Older version, kept in history',
+    conflict: 'Two devices disagree. Review',
+    rejected: 'Rejected: damaged or changed',
+    'checked-in': 'Checked in',
+    'checked-out': 'Checked out',
+  };
+
+  /* ------------------------------------------------------------------ config helpers */
+  var cache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function ix(config) {
+    var c = cache && cache.get(config);
+    if (c) return c;
+    c = { events: {}, students: {}, stations: {}, years: {}, houses: {}, stationByTeacher: {} };
+    config.events.forEach(function (e) { c.events[e.id] = e; });
+    config.students.forEach(function (s) { c.students[s.id] = s; });
+    config.stations.forEach(function (s) { c.stations[s.id] = s; });
+    config.years.forEach(function (y) { c.years[y.id] = y; });
+    config.houses.forEach(function (h) { c.houses[h.id] = h; });
+    if (cache) cache.set(config, c);
+    return c;
+  }
+  function eventOf(config, id) { return ix(config).events[id] || null; }
+  function yearOf(config, id) { return ix(config).years[id] || { id: id, label: 'Year ' + id, short: 'Y' + id, cls: id, csv: id }; }
+  function houseOf(config, form) {
+    var h = ix(config).houses[String(form || '').charAt(0).toUpperCase()];
+    return h || { id: '?', name: 'Unknown', color: '#888888' };
+  }
+  function classLabel(config, event, form) { return yearOf(config, event.year).cls + form; }
+  function studentName(config, id) { var s = ix(config).students[id]; return s ? s.name : ''; }
+  function entryFor(config, eventId, form) { var e = config.entries[eventId]; return (e && e[form]) || null; }
+  // Station ID "All" (stored as '*') puts an event on every station's list.
+  var ANY_STATION = '*';
+  function stationEvents(config, stationId) { return config.events.filter(function (e) { return e.station === stationId || e.station === ANY_STATION; }); }
+  // Students who belong to this event: its group if the setup has groups, otherwise same year and gender.
+  function candidatesFor(config, event) {
+    var inGroup = event.group ? config.students.filter(function (s) { return s.group && norm(s.group) === norm(event.group); }) : [];
+    if (inGroup.length) return inGroup;
+    return config.students.filter(function (s) { return (!s.year || s.year === event.year) && (!s.gender || s.gender === event.gender); });
+  }
+  function rosterFor(config, event) {
+    if (!event.group) return [];
+    return config.students.filter(function (s) { return s.group && norm(s.group) === norm(event.group); })
+      .sort(function (a, b) { return a.name.localeCompare(b.name); });
+  }
+  var openRows = function (config) { return config.rowMode === 'students'; };
+
+  /* ------------------------------------------------------------------ CSV */
+  var CSV_HEAD = ['Name', 'Year', 'Form', 'Gender', 'Sport', 'Status', 'D1', 'D2', 'D3', 'Best D', 'Time (s)', 'Placement', 'Medal Type', 'Points', 'House', 'Event ID', 'Version', 'Device', 'Teacher', 'Saved At', 'Saved At (ms)', 'Student ID', 'Hash'];
+  function localStamp(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function csvCell(v) {
+    var s = String(v == null ? '' : v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function toCsv(rows) { return rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n'; }
+  function parseCsv(text) {
+    text = String(text).replace(/^﻿/, '');
+    var rows = [];
+    var row = [];
+    var f = '';
+    var q = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(f); f = ''; } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(f); rows.push(row); row = []; f = '';
+      } else f += c;
+    }
+    if (f !== '' || row.length) { row.push(f); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (x) { return String(x).trim() !== ''; }); });
+  }
+  function fallbackEvent(eventId) {
+    return { id: eventId, sport: '', sportName: eventId, kind: /m$/.test(eventId) ? 'track' : 'field', attempts: 3, year: '', gender: '', station: '', title: eventId, file: eventId };
+  }
+  // One CSV row per form, in last year's column order plus the fields HQ needs to merge safely.
+  function payloadCsvRows(config, p, scoring) {
+    var ev = eventOf(config, p.eventId) || fallbackEvent(p.eventId);
+    var rk = rank(ev.kind, rowsOf(p));
+    var field = ev.kind === 'field';
+    var y = yearOf(config, ev.year);
+    var g = GENDERS.filter(function (x) { return x.id === ev.gender; })[0];
+    return rk.rows.map(function (r) {
+      return [
+        r.name, y.csv, r.form, g ? g.csv : '', ev.sportName, r.status,
+        field ? csvMark(r.m[0]) : '', field ? csvMark(r.m[1]) : '', field ? csvMark(r.m[2]) : '',
+        field && r.best !== null ? csvMark(r.best) : '', !field && r.best !== null ? csvMark(r.best) : '',
+        r.place || '', ['', 'Gold', 'Silver', 'Bronze'][r.place] || '',
+        scoring ? pointsFor(r.place, rk.entrants, scoring) : '', houseOf(config, r.form).name,
+        p.eventId, p.version, p.device, p.teacher, localStamp(p.savedAt), p.savedAt, r.student || '', p.hash,
+      ];
+    });
+  }
+  function payloadCsv(config, p) { return toCsv([CSV_HEAD].concat(payloadCsvRows(config, p, null))); }
+
+  // Read CSV files back into result files. Untouched files from an iPad verify exactly;
+  // files edited in Excel or typed up from a photo come back with verified = false.
+  function payloadsFromCsv(config, text, now) {
+    var rows = parseCsv(text);
+    if (rows.length < 2) throw new Error('That file has no result rows.');
+    var col = {};
+    rows[0].forEach(function (h, i) { col[norm(h)] = i; });
+    function get(r, name) { var i = col[norm(name)]; return i === undefined ? '' : String(r[i] == null ? '' : r[i]).trim(); }
+    if (col[norm('Event ID')] === undefined) throw new Error('That CSV has no "Event ID" column. Use the template from the website.');
+    if (col[norm('Form')] === undefined) throw new Error('That CSV has no "Form" column. Use the template from the website.');
+    var groups = {};
+    var order = [];
+    rows.slice(1).forEach(function (r) {
+      var k = [get(r, 'Event ID'), get(r, 'Version') || '1', get(r, 'Device') || 'HQ-manual'].join('|');
+      if (!groups[k]) { groups[k] = []; order.push(k); }
+      groups[k].push(r);
+    });
+    return order.map(function (k) {
+      var g = groups[k];
+      var first = g[0];
+      var eventId = get(first, 'Event ID');
+      var ev = eventOf(config, eventId);
+      var problems = [];
+      if (!ev) problems.push('Event "' + eventId + '" is not in the current setup.');
+      var kind = ev ? ev.kind : fallbackEvent(eventId).kind;
+      var ms = Number(get(first, 'Saved At (ms)'));
+      if (!isNum(ms) || ms <= 0) { ms = Date.parse(get(first, 'Saved At').replace(' ', 'T')); }
+      if (!isNum(ms)) ms = now;
+      var prs = g.map(function (r) {
+        var status = get(r, 'Status');
+        var st = STATUSES.filter(function (s) { return norm(s) === norm(status); })[0] || (norm(status) === 'didnotcompete' || norm(status) === 'dnc' ? 'None' : get(r, 'Name') ? 'Main' : 'None');
+        var marks = kind === 'track' ? [get(r, 'Time (s)') || get(r, 'Time')] : [get(r, 'D1'), get(r, 'D2'), get(r, 'D3')];
+        var m = marks.map(function (x) { return parseMark(kind, x); });
+        if (m.some(function (x) { return typeof x === 'number' && !isFinite(x); })) problems.push(get(r, 'Form') + ': could not read a mark.');
+        return { form: get(r, 'Form').toUpperCase(), status: st, student: get(r, 'Student ID') || null, name: get(r, 'Name'), m: m.map(function (x) { return typeof x === 'number' && !isFinite(x) ? null : x; }) };
+      });
+      var meta = { eventId: eventId, version: Number(get(first, 'Version')) || 1, device: get(first, 'Device') || 'HQ-manual', teacher: get(first, 'Teacher'), station: ev ? ev.station : '', savedAt: ms, configVersion: config.version, flags: [] };
+      var p = makePayload(meta, prs);
+      var verified = !!get(first, 'Hash') && get(first, 'Hash') === p.hash;
+      if (!verified) {
+        p = makePayload({ eventId: meta.eventId, version: meta.version, device: meta.device, teacher: meta.teacher, station: meta.station, savedAt: meta.savedAt, configVersion: meta.configVersion, flags: ['Imported from an edited or hand-typed CSV. Check it against the photo or paper.'] }, prs);
+      }
+      return { payload: p, verified: verified, problems: problems };
+    });
+  }
+
+  /* ------------------------------------------------------------------ QR relay */
+  // Compact JSON so a full event fits a QR code a phone can photograph from the iPad screen.
+  function toQR(p) {
+    return JSON.stringify({
+      k: 'JCSD2', e: p.eventId, n: p.version, d: p.device, u: p.deviceUid || '', t: p.teacher || '', st: p.station || '',
+      s: p.savedAt, c: p.configVersion || '', f: p.flags || [],
+      r: p.rows.map(function (r) { return [r.form, STATUSES.indexOf(r.status), r.student || '', r.student ? '' : r.name].concat(r.m); }),
+      h: p.hash,
+    });
+  }
+  function fromQR(str, config) {
+    var o;
+    try { o = JSON.parse(str); } catch (e) { throw new Error("This QR code isn't from the Sports Day app."); }
+    if (!o || o.k !== 'JCSD2' || !Array.isArray(o.r)) throw new Error("This QR code isn't from the Sports Day app.");
+    var rows = o.r.map(function (a) {
+      var id = a[2] || null;
+      return { form: a[0], status: STATUSES[a[1]] || 'None', student: id, name: id ? (studentName(config, id) || id) : a[3], m: a.slice(4) };
+    });
+    var p = {
+      kind: 'jcsd-result', schema: SCHEMA, id: o.e + '@' + o.d + '#v' + o.n, eventId: o.e, version: o.n, device: o.d, deviceUid: o.u || '',
+      teacher: o.t || '', station: o.st || '', savedAt: o.s, configVersion: o.c || '', appVersion: '', flags: o.f || [], rows: rows, hash: o.h,
+    };
+    var v = verifyPayload(p);
+    if (!v.ok) throw new Error('The QR code was read but its checksum does not match. Retake the photo. (' + v.reason + ')');
+    return p;
+  }
+
+  /* ------------------------------------------------------------------ setup (config) */
+  function table(rows) {
+    rows = rows || [];
+    var head = (rows[0] || []).map(norm);
+    return {
+      rows: rows.slice(1).filter(function (r) { return r.some(function (x) { return String(x == null ? '' : x).trim() !== ''; }); }),
+      has: function (name) { return head.indexOf(norm(name)) >= 0; },
+      get: function (r, names) {
+        for (var i = 0; i < names.length; i++) {
+          var k = head.indexOf(norm(names[i]));
+          if (k >= 0) return String(r[k] == null ? '' : r[k]).trim();
+        }
+        return '';
+      },
+    };
+  }
+  function normYear(v) {
+    var s = String(v == null ? '' : v).trim().toLowerCase().replace(/^y(ear)?s?\s*/, '');
+    if (['12', '13', '12-13', '12/13', '12–13', '1213', '25', 'sixthform', '6thform', 'sixth form', '6th form'].indexOf(s) >= 0) return '12';
+    return ['7', '8', '9', '10', '11'].indexOf(s) >= 0 ? s : null;
+  }
+  function normGender(v) {
+    var s = norm(v);
+    if (['f', 'female', 'girl', 'girls', 'g', 'w', 'women'].indexOf(s) >= 0) return 'girls';
+    if (['m', 'male', 'boy', 'boys', 'b', 'men'].indexOf(s) >= 0) return 'boys';
+    return null;
+  }
+  function normTime(v) {
+    var s = String(v == null ? '' : v).trim();
+    var m = s.match(/(\d{1,2})[:.](\d{2})/);
+    if (!m) return '';
+    var h = Number(m[1]);
+    if (/pm/i.test(s) && h < 12) h += 12;
+    if (/am/i.test(s) && h === 12) h = 0;
+    return pad2(h) + ':' + m[2];
+  }
+  function toMins(hhmm) { var p = String(hhmm || '00:00').split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+  function guessKind(sport) {
+    var s = String(sport).toLowerCase();
+    return FIELD_WORDS.some(function (w) { return s.indexOf(w) >= 0; }) ? 'field' : 'track';
+  }
+  function eventIdFor(year, gender, sportName) { return 'y' + year + '-' + gender + '-' + slug(sportName); }
+
+  // Turns the six setup tables (Google Sheet tabs or CSV files) into the config every device loads.
+  function buildConfig(t) {
+    var errors = [];
+    var warnings = [];
+    var settings = {};
+    (t.settings || []).forEach(function (r, i) {
+      if (!r || r[0] === undefined || r[0] === null || String(r[0]).trim() === '') return;
+      if (i === 0 && norm(r[0]) === 'key') return;
+      settings[norm(r[0])] = String(r[1] == null ? '' : r[1]).trim();
+    });
+    var forms = settings.forms ? settings.forms.split(/[,;\s]+/).filter(Boolean).map(function (f) { return f.toUpperCase(); }) : DEFAULT_FORMS.slice();
+    var tableNums = (settings.pointstable || DEFAULT_TABLE.join(',')).split(/[,;\s]+/).map(Number).filter(function (n) { return isFinite(n) && n >= 0; });
+    var scoring = { mode: /table|fixed/i.test(settings.scoringmethod || '') ? 'table' : 'entrants', table: tableNums.length ? tableNums : DEFAULT_TABLE.slice() };
+    // "students" = trials: an open list of students per event. "forms" = Sports Day: one row per form.
+    var rowMode = /student|open|trial/i.test(settings.rows || '') ? 'students' : 'forms';
+
+    var stations = [];
+    var stationIds = {};
+    var st = table(t.stations);
+    st.rows.forEach(function (r, i) {
+      var name = st.get(r, ['Station name', 'Station', 'Name']);
+      var id = st.get(r, ['Station ID', 'ID']) || slug(name);
+      var teacher = cleanName(st.get(r, ['Teacher', 'Teacher name']));
+      if (!name) { errors.push('Stations row ' + (i + 2) + ': station name is missing.'); return; }
+      if (stationIds[id]) { errors.push('Stations: the ID "' + id + '" is used twice.'); return; }
+      if (!teacher) warnings.push('Stations: "' + name + '" has no teacher, so nobody can check in to it.');
+      stationIds[id] = true;
+      stations.push({ id: id, name: name, where: st.get(r, ['Location', 'Where']), teacher: teacher || name });
+    });
+    if (!stations.length) errors.push('Stations: add at least one station.');
+
+    var events = [];
+    var eventIds = {};
+    var et = table(t.events);
+    et.rows.forEach(function (r, i) {
+      var line = 'Events row ' + (i + 2);
+      var sportName = cleanName(et.get(r, ['Sport', 'Event']));
+      var year = normYear(et.get(r, ['Year']));
+      var gender = normGender(et.get(r, ['Gender']));
+      var station = et.get(r, ['Station ID', 'Station']);
+      if (!sportName) { errors.push(line + ': sport is missing.'); return; }
+      if (!year) { errors.push(line + ': year "' + et.get(r, ['Year']) + '" is not 7–11 or 12–13.'); return; }
+      if (!gender) { errors.push(line + ': gender "' + et.get(r, ['Gender']) + '" should be Girls or Boys.'); return; }
+      if (/^(\*|all|any|all stations|any station|)$/i.test(station)) station = ANY_STATION;
+      else if (!stationIds[station]) {
+        var byName = stations.filter(function (s) { return norm(s.name) === norm(station); })[0];
+        if (byName) station = byName.id;
+        else { errors.push(line + ': station "' + station + '" is not on the Stations tab.'); return; }
+      }
+      var typed = norm(et.get(r, ['Type', 'Kind']));
+      var kind = typed === 'field' || typed === 'track' ? typed : guessKind(sportName);
+      var id = et.get(r, ['Event ID', 'ID']) || eventIdFor(year, gender, sportName);
+      if (eventIds[id]) { errors.push(line + ': event "' + id + '" is listed twice.'); return; }
+      eventIds[id] = true;
+      var y = DEFAULT_YEARS.filter(function (x) { return x.id === year; })[0];
+      var g = GENDERS.filter(function (x) { return x.id === gender; })[0];
+      var attempts = kind === 'field' ? Math.max(1, Math.min(6, Number(et.get(r, ['Attempts'])) || 3)) : 1;
+      var group = cleanName(et.get(r, ['Group']));
+      var ev = {
+        id: id, sport: slug(sportName), sportName: sportName, kind: kind, attempts: attempts, year: year, gender: gender, station: station,
+        time: normTime(et.get(r, ['Time', 'Start'])), duration: 0, order: 0,
+        title: group ? y.short + ' ' + group + ' · ' + sportName : y.short + ' ' + g.label + ' ' + sportName,
+        file: y.short.replace('–', '-') + '_' + (group || g.label).replace(/[^A-Za-z0-9]+/g, '') + '_' + sportName.replace(/[^A-Za-z0-9]+/g, ''),
+      };
+      if (group) ev.group = group;
+      events.push(ev);
+    });
+    events.forEach(function (e, i) { e.order = i; });
+    events.sort(function (a, b) { return toMins(a.time) - toMins(b.time) || a.order - b.order; });
+    events.forEach(function (e, i) {
+      e.order = i + 1;
+      var next = events.filter(function (x) { return x.station === e.station && toMins(x.time) > toMins(e.time); })[0];
+      e.duration = next ? Math.max(3, Math.min(60, toMins(next.time) - toMins(e.time))) : 10;
+    });
+    if (!events.length) errors.push('Events: add at least one event.');
+
+    var students = [];
+    var studentIds = {};
+    var byName = {};
+    var su = table(t.students);
+    su.rows.forEach(function (r, i) {
+      var name = cleanName(su.get(r, ['Name', 'Student name', 'Student']));
+      if (!name) return;
+      var id = su.get(r, ['Student ID', 'ID']) || 'R' + (i + 2);
+      if (studentIds[id]) { errors.push('Students: the ID "' + id + '" is used twice.'); return; }
+      var s = { id: id, name: name, year: normYear(su.get(r, ['Year'])) || '', form: su.get(r, ['Form']).toUpperCase().replace(/^\d+(\/\d+)?/, ''), gender: normGender(su.get(r, ['Gender'])) || '' };
+      var sg = cleanName(su.get(r, ['Group']));
+      if (sg) s.group = sg;
+      // Years 12 and 13 compete together, but keep each student's real year for display (12F1, 13M3).
+      if (s.year === '12') {
+        var gm = String(su.get(r, ['Year'])).trim().toLowerCase().replace(/^y(ear)?s?\s*/, '').match(/^(12|13)$/) || su.get(r, ['Form']).match(/^(12|13)(?=[A-Za-z])/);
+        if (gm) s.grade = gm[1];
+      }
+      studentIds[id] = true;
+      students.push(s);
+      var k = norm(name);
+      (byName[k] = byName[k] || []).push(s);
+    });
+
+    var entries = {};
+    var en = table(t.entries);
+    var unresolved = 0;
+    function resolve(val, ev) {
+      var v = cleanName(val);
+      if (!v) return null;
+      if (studentIds[v]) return { id: v, name: students.filter(function (s) { return s.id === v; })[0].name };
+      var list = (byName[norm(v)] || []).filter(function (s) { return !ev || !s.year || s.year === ev.year; });
+      if (list.length) return { id: list[0].id, name: list[0].name };
+      unresolved++;
+      return { id: null, name: v };
+    }
+    en.rows.forEach(function (r, i) {
+      var eid = en.get(r, ['Event ID', 'Event']);
+      if (!eid && en.has('Sport')) {
+        var y = normYear(en.get(r, ['Year'])), g = normGender(en.get(r, ['Gender']));
+        if (y && g) eid = eventIdFor(y, g, en.get(r, ['Sport']));
+      }
+      var form = en.get(r, ['Form']).toUpperCase().replace(/^\d+(\/\d+)?/, '');
+      if (!eventIds[eid]) { warnings.push('Entries row ' + (i + 2) + ': event "' + eid + '" is not on the Events tab, so it was skipped.'); return; }
+      if (forms.indexOf(form) < 0) { warnings.push('Entries row ' + (i + 2) + ': form "' + form + '" is not one of ' + forms.join(', ') + '.'); return; }
+      var ev = events.filter(function (e) { return e.id === eid; })[0];
+      var main = resolve(en.get(r, ['Main', 'Main student']), ev);
+      var reserve = resolve(en.get(r, ['Reserve', 'Reserve student']), ev);
+      entries[eid] = entries[eid] || {};
+      entries[eid][form] = { main: main ? main.id : null, mainName: main ? main.name : '', reserve: reserve ? reserve.id : null, reserveName: reserve ? reserve.name : '' };
+    });
+    if (unresolved) warnings.push('Entries: ' + unresolved + ' names did not match the Students tab. They will still show on the iPads as typed.');
+    var noEntries = events.filter(function (e) { return !entries[e.id]; }).length;
+    if (noEntries) warnings.push(noEntries + ' events have no entries yet. Teachers can still type names on the day.');
+
+    var records = {};
+    var rt = table(t.records);
+    rt.rows.forEach(function (r, i) {
+      var eid = rt.get(r, ['Event ID', 'Event']);
+      var ev = events.filter(function (e) { return e.id === eid; })[0];
+      if (!ev) { warnings.push('Records row ' + (i + 2) + ': event "' + eid + '" is not on the Events tab.'); return; }
+      var raw = rt.get(r, ['Record', 'Mark', 'Value']);
+      if (!raw) return;
+      var v = parseMark(ev.kind, raw);
+      if (!isNum(v) || v <= 0) { warnings.push('Records row ' + (i + 2) + ': could not read "' + raw + '". Format the column as plain text and type 14.20 or 2:31.50.'); return; }
+      records[eid] = { value: v, holder: cleanName(rt.get(r, ['Holder', 'Record holder', 'Name'])), set: rt.get(r, ['Year set', 'Year', 'Set']) };
+    });
+
+    var config = {
+      kind: 'jcsd-config', schema: SCHEMA, version: '', builtAt: 0,
+      title: settings.title || 'Sports Day', date: /^\d{4}-\d{2}-\d{2}$/.test(settings.eventdate || '') ? settings.eventdate : '',
+      adminPin: settings.adminpin || '2027',
+      rowMode: rowMode, houses: DEFAULT_HOUSES, forms: forms, years: DEFAULT_YEARS, genders: GENDERS,
+      stations: stations, events: events, students: students, entries: entries, records: records, scoring: scoring,
+    };
+    config.version = 'cfg-' + fnv1a(JSON.stringify(config));
+    return { config: config, errors: errors, warnings: warnings };
+  }
+
+  /* ------------------------------------------------------------------ practice data */
+  function rng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6d2b79f5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function seedOf(s) { return parseInt(fnv1a(s), 16); }
+  // Practice setup with mock people ("Student 1", "Teacher 1"). Replace with the school's real tabs.
+  function mockTables() {
+    var stations = [
+      ['sprints', 'Track · Sprints', '100m & 200m finish line', 'Teacher 1', '08:30', 6],
+      ['longjump', 'Long Jump', 'Sand pit', 'Teacher 2', '08:30', 12],
+      ['highjump', 'High Jump', 'Mat area', 'Teacher 3', '08:30', 10],
+      ['javelin', 'Javelin', 'Back field', 'Teacher 4', '08:50', 10],
+      ['distance', 'Track · Distance', '300m to 1500m', 'Teacher 5', '10:50', 6],
+      ['shotput', 'Shot Put', 'Throws circle', 'Teacher 6', '10:50', 10],
+      ['discus', 'Discus', 'Throws cage', 'Teacher 7', '11:00', 10],
+    ];
+    var sports = [
+      ['100m', 'track', 'sprints', null, [1310, 1140, 1400, 1290]],
+      ['200m', 'track', 'sprints', null, [2720, 2340, 2960, 2680]],
+      ['300m', 'track', 'distance', ['7', '8', '9'], [4450, 4000, 4900, 4500]],
+      ['400m', 'track', 'distance', ['10', '11', '12'], [6200, 5400, 7000, 6300]],
+      ['800m', 'track', 'distance', null, [15200, 12800, 17200, 15000]],
+      ['1200m', 'track', 'distance', ['7', '8'], [24500, 21500, 27500, 24500]],
+      ['1500m', 'track', 'distance', ['9', '10', '11', '12'], [33000, 27200, 38000, 33000]],
+      ['Long Jump', 'field', 'longjump', null, [475, 620, 410, 505]],
+      ['High Jump', 'field', 'highjump', null, [142, 178, 132, 152]],
+      ['Javelin', 'field', 'javelin', null, [3000, 4600, 2200, 3300]],
+      ['Shot Put', 'field', 'shotput', null, [1020, 1380, 800, 1060]],
+      ['Discus', 'field', 'discus', null, [2700, 4000, 2000, 3000]],
+    ];
+    var T = {
+      settings: [['Key', 'Value'], ['Title', 'Sports Day (practice data)'], ['Event date', ''], ['Admin PIN', '2027'], ['Scoring method', 'entrants'], ['Points table', DEFAULT_TABLE.join(', ')], ['Forms', DEFAULT_FORMS.join(', ')]],
+      stations: [['Station ID', 'Station name', 'Location', 'Teacher']],
+      events: [['Event ID', 'Sport', 'Type', 'Year', 'Gender', 'Station ID', 'Time', 'Attempts']],
+      students: [['Student ID', 'Name', 'Year', 'Form', 'Gender']],
+      entries: [['Event ID', 'Form', 'Main', 'Reserve']],
+      records: [['Event ID', 'Record', 'Holder', 'Year set']],
+    };
+    stations.forEach(function (s) { T.stations.push([s[0], s[1], s[2], s[3]]); });
+    var cls = {};
+    var n = 0;
+    DEFAULT_YEARS.forEach(function (y) {
+      DEFAULT_FORMS.forEach(function (f) {
+        GENDERS.forEach(function (g) {
+          var list = [];
+          for (var i = 0; i < 8; i++) {
+            n++;
+            var id = 'S' + ('000' + n).slice(-4);
+            T.students.push([id, 'Student ' + n, y.id, f, g.csv]);
+            list.push(id);
+          }
+          cls[y.id + f + g.id] = list;
+        });
+      });
+    });
+    stations.forEach(function (stn) {
+      var slot = 0;
+      sports.filter(function (sp) { return sp[2] === stn[0]; }).forEach(function (sp) {
+        DEFAULT_YEARS.filter(function (y) { return !sp[3] || sp[3].indexOf(y.id) >= 0; }).forEach(function (y) {
+          GENDERS.forEach(function (g) {
+            var yi = DEFAULT_YEARS.indexOf(y);
+            var mins = toMins(stn[4]) + slot * stn[5];
+            slot++;
+            var eid = eventIdFor(y.id, g.id, sp[0]);
+            T.events.push([eid, sp[0], sp[1], y.csv, g.label, stn[0], pad2(Math.floor(mins / 60)) + ':' + pad2(mins % 60), sp[1] === 'field' ? 3 : '']);
+            DEFAULT_FORMS.forEach(function (f) {
+              var list = cls[y.id + f + g.id];
+              var r = rng(seedOf(eid + f));
+              var a = Math.floor(r() * 8);
+              var b = Math.floor(r() * 7);
+              if (b >= a) b++;
+              T.entries.push([eid, f, list[a], list[b]]);
+            });
+            var lo = g.id === 'boys' ? sp[4][0] : sp[4][2];
+            var hi = g.id === 'boys' ? sp[4][1] : sp[4][3];
+            var v = Math.round(lo + ((hi - lo) * yi) / 5);
+            if (sp[0] === 'High Jump') v = Math.round(v / 5) * 5;
+            var h = seedOf(eid);
+            T.records.push([eid, rawMark(sp[1], v), 'Former Student ' + (1 + (h % 400)), String(2012 + (h % 14))]);
+          });
+        });
+      });
+    });
+    return T;
+  }
+  // Realistic marks for rehearsals and tests.
+  function sampleRows(config, event, seed, breakRecord) {
+    var r = rng(seed >>> 0);
+    var rec = config.records[event.id];
+    var base = rec ? rec.value : event.kind === 'track' ? 3000 : 1000;
+    var rows = config.forms.map(function (form, fi) {
+      var e = entryFor(config, event.id, form) || {};
+      var x = r();
+      var status = x < 0.84 ? 'Main' : x < 0.95 ? 'Reserve' : x < 0.98 ? 'Saviour' : 'None';
+      if ((status === 'Main' && !e.mainName) || (status === 'Reserve' && !e.reserveName)) status = 'Saviour';
+      var row = { form: form, status: status, student: null, name: '', m: [] };
+      if (status === 'Main') { row.student = e.main; row.name = e.mainName; }
+      if (status === 'Reserve') { row.student = e.reserve; row.name = e.reserveName; }
+      if (status === 'Saviour') { row.name = 'Stand-in ' + (fi + 1); }
+      var n = event.kind === 'track' ? 1 : event.attempts;
+      for (var i = 0; i < n; i++) {
+        if (status === 'None') row.m.push(null);
+        else if (event.kind === 'track') row.m.push(Math.round(base * (1.03 + r() * 0.32)));
+        else row.m.push(r() < 0.12 ? 'X' : Math.round(base * (0.52 + r() * 0.42)));
+      }
+      return row;
+    });
+    if (breakRecord) {
+      var w = rank(event.kind, rows).podium[0];
+      var row = rows[w.index];
+      if (event.kind === 'track') row.m[0] = Math.round(base * 0.98);
+      else row.m[row.m.indexOf(w.best)] = Math.round(base * 1.02) + 1;
+    }
+    return rows;
+  }
+
+  /* ------------------------------------------------------------------ HQ summaries */
+  function eventStart(config, event, now) {
+    var d = config.date ? new Date(config.date + 'T00:00:00') : new Date(now);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime() + toMins(event.time) * 60000;
+  }
+  // Without an event date in Settings, nothing is called late: that avoids false alarms before the day.
+  function eventStatus(config, event, results, now) {
+    if (results[event.id]) return 'received';
+    if (!event.time || !config.date) return 'upcoming';
+    var start = eventStart(config, event, now);
+    if (now >= start + (event.duration || 10) * 60000) return 'awaiting';
+    if (now >= start) return 'live';
+    return 'upcoming';
+  }
+  function standings(config, results, scoring) {
+    var totals = {};
+    var byYear = {};
+    var byYearSport = {};
+    config.houses.forEach(function (h) { totals[h.id] = 0; });
+    config.years.forEach(function (y) {
+      byYear[y.id] = {};
+      config.houses.forEach(function (h) { byYear[y.id][h.id] = 0; });
+    });
+    Object.keys(results).forEach(function (id) {
+      var res = results[id];
+      var ev = eventOf(config, id);
+      if (!ev) return;
+      var rk = rank(ev.kind, rowsOf(res));
+      rk.rows.forEach(function (r) {
+        if (!r.place) return;
+        var h = houseOf(config, r.form).id;
+        if (totals[h] === undefined) return;
+        var p = pointsFor(r.place, rk.entrants, scoring);
+        totals[h] += p;
+        if (byYear[ev.year]) byYear[ev.year][h] += p;
+        var k = h + '|' + ev.year + '|' + ev.sportName;
+        byYearSport[k] = (byYearSport[k] || 0) + p;
+      });
+    });
+    return { totals: totals, byYear: byYear, byYearSport: byYearSport };
+  }
+  function sportNames(config) {
+    var out = [];
+    config.events.forEach(function (e) { if (out.indexOf(e.sportName) < 0) out.push(e.sportName); });
+    return out;
+  }
+  function masterRows(config, results, scoring) {
+    var out = [];
+    config.events.forEach(function (e) { if (results[e.id]) out = out.concat(payloadCsvRows(config, results[e.id], scoring)); });
+    Object.keys(results).forEach(function (id) { if (!eventOf(config, id)) out = out.concat(payloadCsvRows(config, results[id], scoring)); });
+    return out;
+  }
+  function pointsRows(config, results, scoring) {
+    var sp = sportNames(config);
+    var s = standings(config, results, scoring);
+    var rows = [['House', 'Year'].concat(sp, ['Total'])];
+    config.houses.forEach(function (h) {
+      config.years.forEach(function (y) {
+        var vals = sp.map(function (n) { return s.byYearSport[h.id + '|' + y.id + '|' + n] || 0; });
+        rows.push([h.name, y.label].concat(vals, [vals.reduce(function (a, b) { return a + b; }, 0)]));
+      });
+      rows.push([h.name, 'Total'].concat(sp.map(function (n) {
+        return config.years.reduce(function (a, y) { return a + (s.byYearSport[h.id + '|' + y.id + '|' + n] || 0); }, 0);
+      }), [s.totals[h.id]]));
+    });
+    return rows;
+  }
+  function winnersRows(config, results) {
+    var rows = [['Year', 'Gender', 'Medal Type', 'Sport', 'Name', 'Form', 'House', 'Mark', 'Status', 'Record']];
+    config.events.forEach(function (e) {
+      var res = results[e.id];
+      if (!res) return;
+      var rk = rank(e.kind, rowsOf(res));
+      var rc = recordCheck(e.kind, rk, config.records[e.id]);
+      rk.podium.filter(function (r) { return r.place <= 3; }).forEach(function (r) {
+        var g = GENDERS.filter(function (x) { return x.id === e.gender; })[0];
+        rows.push([yearOf(config, e.year).csv, g ? g.csv : '', ['', 'Gold', 'Silver', 'Bronze'][r.place], e.sportName, r.name, classLabel(config, e, r.form), houseOf(config, r.form).name, formatMark(e.kind, r.best), r.status, rc && rc.row.index === r.index ? 'New record' : '']);
+      });
+    });
+    return rows;
+  }
+  function recordsBroken(config, results) {
+    var out = [];
+    Object.keys(results).forEach(function (id) {
+      var ev = eventOf(config, id);
+      if (!ev) return;
+      var rc = recordCheck(ev.kind, rank(ev.kind, rowsOf(results[id])), config.records[id]);
+      if (rc) out.push({ event: ev, row: rc.row, old: rc.old, result: results[id] });
+    });
+    return out.sort(function (a, b) { return b.result.receivedAt - a.result.receivedAt; });
+  }
+  function updatedRecordsRows(config, results) {
+    var broken = {};
+    recordsBroken(config, results).forEach(function (b) { broken[b.event.id] = b; });
+    var rows = [['Event ID', 'Record', 'Holder', 'Year set']];
+    var year = String(config.date ? config.date.slice(0, 4) : new Date().getFullYear());
+    config.events.forEach(function (e) {
+      var b = broken[e.id];
+      var old = config.records[e.id];
+      if (b) rows.push([e.id, rawMark(e.kind, b.row.best), b.row.name, year]);
+      else if (old) rows.push([e.id, rawMark(e.kind, old.value), old.holder, old.set]);
+    });
+    return rows;
+  }
+
+  return {
+    SCHEMA: SCHEMA, STATUSES: STATUSES, GENDERS: GENDERS, DEFAULT_HOUSES: DEFAULT_HOUSES, DEFAULT_FORMS: DEFAULT_FORMS, DEFAULT_YEARS: DEFAULT_YEARS, DEFAULT_TABLE: DEFAULT_TABLE,
+    CSV_HEAD: CSV_HEAD, OUTCOME_TEXT: OUTCOME_TEXT,
+    fnv1a: fnv1a, parseMark: parseMark, formatMark: formatMark, rawMark: rawMark, csvMark: csvMark, cleanName: cleanName, slug: slug, norm: norm,
+    bestOf: bestOf, rank: rank, recordCheck: recordCheck, beatsRecord: beatsRecord, pointsFor: pointsFor, validate: validate,
+    canonical: canonical, hashPayload: hashPayload, makePayload: makePayload, makePayloadFrom: makePayloadFrom, stripEntry: stripEntry, verifyPayload: verifyPayload, mergeInto: mergeInto, rowsOf: rowsOf, payloadsOf: payloadsOf, combine: combine, ANY_STATION: ANY_STATION,
+    eventOf: eventOf, yearOf: yearOf, houseOf: houseOf, classLabel: classLabel, studentName: studentName, entryFor: entryFor, stationEvents: stationEvents,
+    candidatesFor: candidatesFor, rosterFor: rosterFor, openRows: openRows,
+    toCsv: toCsv, parseCsv: parseCsv, payloadCsvRows: payloadCsvRows, payloadCsv: payloadCsv, payloadsFromCsv: payloadsFromCsv, localStamp: localStamp,
+    toQR: toQR, fromQR: fromQR,
+    buildConfig: buildConfig, normYear: normYear, normGender: normGender, normTime: normTime, toMins: toMins, mockTables: mockTables, sampleRows: sampleRows, rng: rng,
+    eventStart: eventStart, eventStatus: eventStatus, standings: standings, sportNames: sportNames, masterRows: masterRows, pointsRows: pointsRows, winnersRows: winnersRows,
+    recordsBroken: recordsBroken, updatedRecordsRows: updatedRecordsRows,
+  };
+});
