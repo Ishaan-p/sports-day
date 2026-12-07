@@ -89,23 +89,59 @@ window.SD = window.SD || {};
       </div></td>`;
     return `<tr data-i="${i}" class="${d.status === 'None' ? 'is-none' : ''}">
       <td>${houseTag(label, d.form)}</td>
-      <td class="who">
+      <td class="who"><div class="who-row">
         <select id="${uid}-who-${i}" data-f="status" aria-label="Competitor for ${esc(label)}">
           ${e.mainName ? opt('Main', 'Main · ' + e.mainName) : ''}
           ${e.reserveName ? opt('Reserve', 'Reserve · ' + e.reserveName) : ''}
-          ${opt('Saviour', e.mainName || e.reserveName ? 'Someone else (Saviour)…' : 'Type or pick a name…')}
+          ${opt('Saviour', e.mainName || e.reserveName ? 'Saviour…' : 'Competed')}
           ${opt('None', 'Did not compete')}
         </select>
-        <input class="name-in" id="${uid}-name-${i}" data-f="name" list="${uid}-students" placeholder="Type or pick the student's name" value="${esc(d.name)}" ${d.status === 'Saviour' ? '' : 'hidden'}>
-      </td>
+        <input class="name-in" id="${uid}-name-${i}" data-f="name" list="${uid}-students" placeholder="Student's name" aria-label="Student's name for ${esc(label)}" value="${esc(d.name)}" autocomplete="off" ${d.status === 'Saviour' ? '' : 'hidden'}>
+      </div></td>
       ${Array.from({ length: markCount(ev) }, (_, k) => mark(k)).join('')}
       ${ev.kind === 'field' ? '<td class="best num" data-c="best">–</td>' : ''}
       <td class="num" data-c="place">–</td>
     </tr>`;
   }
 
+  /* ---------- phone layout: one form at a time, no scrolling ---------- */
+  const markLabel = (ev, k) => (ev.kind === 'field' ? `Attempt ${k + 1}` : 'Time');
+  function cardHtml(config, ev, d, i, uid) {
+    const e = J.entryFor(config, ev.id, d.form) || {};
+    const off = d.status === 'None' ? 'disabled' : '';
+    const label = J.classLabel(config, ev, d.form);
+    const house = J.houseOf(config, d.form);
+    const opt = (v, text) => `<option value="${v}" ${d.status === v ? 'selected' : ''}>${esc(text)}</option>`;
+    const n = config.forms.length;
+    return `<div class="form-card h-${esc(d.form.charAt(0))} ${d.status === 'None' ? 'is-none' : ''}" data-i="${i}">
+      <div class="fc-head"><span class="fc-form">${esc(label)}</span><span class="fc-house">${esc(house.name)}</span><span class="fc-place"><small>Position</small><b data-c="place">–</b></span></div>
+      <label class="fc-label" for="${uid}-who-${i}">Competitor</label>
+      <select id="${uid}-who-${i}" class="fc-select" data-f="status">
+        ${e.mainName ? opt('Main', 'Main · ' + e.mainName) : ''}
+        ${e.reserveName ? opt('Reserve', 'Reserve · ' + e.reserveName) : ''}
+        ${opt('Saviour', e.mainName || e.reserveName ? 'Saviour (someone else)…' : 'Student (type the name)')}
+        ${opt('None', 'Did not compete')}
+      </select>
+      <input class="name-in fc-name" id="${uid}-name-${i}" data-f="name" list="${uid}-students" placeholder="Student's name" value="${esc(d.name)}" autocomplete="off" ${d.status === 'Saviour' ? '' : 'hidden'}>
+      <div class="fc-marks n${markCount(ev)}">${Array.from({ length: markCount(ev) }, (_, k) => `<label class="fc-mark"><span>${markLabel(ev, k)}</span><div class="att-box">
+          <input id="${uid}-m-${i}-${k}" data-f="m" data-k="${k}" inputmode="decimal" enterkeyhint="next" autocomplete="off" spellcheck="false" placeholder="${ev.kind === 'field' ? '0.00' : '00.00'}" value="${esc(d.raw[k])}" ${off}>
+          ${ev.kind === 'field' ? `<button type="button" class="foul ${d.raw[k] === 'X' ? 'on' : ''}" data-foul="${k}" aria-label="Foul on attempt ${k + 1}" aria-pressed="${d.raw[k] === 'X'}" ${off}>X</button>` : ''}
+        </div></label>`).join('')}</div>
+      ${ev.kind === 'field' ? '<div class="fc-best">Best <b data-c="best">–</b></div>' : ''}
+      <div class="fc-nav"><button type="button" class="btn ghost" data-goform="${i - 1}" ${i === 0 ? 'disabled' : ''}>${SD.ui.icon('left')}${i > 0 ? esc(J.classLabel(config, ev, config.forms[i - 1])) : ''}</button><span class="muted sm">${i + 1} of ${n}</span><button type="button" class="btn ghost" data-goform="${i + 1}" ${i >= n - 1 ? 'disabled' : ''}>${i < n - 1 ? esc(J.classLabel(config, ev, config.forms[i + 1])) : ''}${SD.ui.icon('right')}</button></div>
+    </div>`;
+  }
+  function renderCards(config, ev, draft, uid, idx) {
+    const i = Math.max(0, Math.min(draft.length - 1, idx || 0));
+    const list = `<datalist id="${uid}-students">${candidates(config, ev).slice(0, 600).map((s) => `<option value="${esc(s.name)}">${esc((s.grade || J.yearOf(config, s.year).cls) + s.form)}</option>`).join('')}</datalist>`;
+    return `${list}<div class="form-chips" role="tablist" aria-label="Forms">${draft.map((d, k) => `<button type="button" role="tab" aria-selected="${k === i}" class="fchip h-${esc(d.form.charAt(0))} ${k === i ? 'on' : ''}" data-goform="${k}"><b>${esc(J.classLabel(config, ev, d.form))}</b><i class="fchip-s"></i></button>`).join('')}</div>
+      <div class="cards-one">${cardHtml(config, ev, draft[i], i, uid)}</div>`;
+  }
+
   // Returns the table HTML. `uid` keeps element ids unique when two tables exist on a page.
-  function render(config, ev, draft, uid) {
+  // opts.cards: phone layout (one form at a time) with opts.form = which form is showing.
+  function render(config, ev, draft, uid, opts) {
+    if (opts && opts.cards && !open(config)) return renderCards(config, ev, draft, uid, opts.form);
     const field = ev.kind === 'field';
     const marksHead = field ? Array.from({ length: markCount(ev) }, (_, k) => `<th>Attempt ${k + 1}</th>`).join('') + '<th class="num">Best</th>' : '<th>Time</th>';
     const list = `<datalist id="${uid}-students">${candidates(config, ev).slice(0, 600).map((s) => `<option value="${esc(s.name)}">${esc((s.grade || J.yearOf(config, s.year).cls) + s.form)}</option>`).join('')}</datalist>`;
@@ -129,8 +165,19 @@ window.SD = window.SD || {};
   function patch(box, config, ev, draft) {
     const rk = J.rank(ev.kind, rows(config, ev, draft, true));
     const rc = J.recordCheck(ev.kind, rk, config.records[ev.id]);
-    box.querySelectorAll('.entry-table tbody tr').forEach((tr, i) => {
+    box.querySelectorAll('.fchip[data-goform]').forEach((b) => {
+      const r = rk.rows[Number(b.dataset.goform)];
+      if (!r) return;
+      b.classList.toggle('done', r.best !== null || r.m.some((v) => v === 'X'));
+      b.classList.toggle('dnc', r.status === 'None');
+      b.classList.toggle('bad', r.m.some((v) => typeof v === 'number' && !isFinite(v)));
+      b.classList.toggle('rec', !!(rc && rc.row.index === Number(b.dataset.goform)));
+      b.querySelector('.fchip-s').textContent = r.place ? '#' + r.place : r.status === 'None' ? 'DNC' : '';
+    });
+    box.querySelectorAll('.entry-table tbody tr, .form-card[data-i]').forEach((tr) => {
+      const i = Number(tr.dataset.i);
       const r = rk.rows[i];
+      if (!r) return;
       const best = tr.querySelector('[data-c=best]');
       if (best) best.textContent = r.best !== null ? J.formatMark(ev.kind, r.best) : '–';
       tr.querySelector('[data-c=place]').innerHTML = medal(r.place);
@@ -142,7 +189,7 @@ window.SD = window.SD || {};
 
   // Wires up a table inside `box`. ctx: { config, event, getDraft(), setDraft(draft), onChange() }
   function bind(box, ctx) {
-    const uidOf = () => { const el = box.querySelector('[id$="-m-0-0"], [id*="-name-"], [id*="-who-"]'); return el ? el.id.split(/-(m|name|who|form)-/)[0] : 'x'; };
+    const uidOf = () => { const el = box.querySelector('[id*="-m-"], [id*="-name-"], [id*="-who-"]'); return el ? el.id.split(/-(m|name|who|form)-/)[0] : 'x'; };
     const redraw = (draft) => { box.innerHTML = render(ctx.config, ctx.event, draft, uidOf.cached || (uidOf.cached = uidOf())); ctx.onChange(); };
     const update = (tr, fn) => {
       const draft = ctx.getDraft().map((d) => Object.assign({}, d, { raw: d.raw.slice() }));
@@ -168,9 +215,11 @@ window.SD = window.SD || {};
         ctx.setDraft(d.length ? d : [blankRow(ctx.event)]); redraw(ctx.getDraft());
         return;
       }
+      const go = e.target.closest('[data-goform]');
+      if (go && box.contains(go) && ctx.onGoForm) { ctx.onGoForm(Number(go.dataset.goform)); return; }
       const foul = e.target.closest('[data-foul]');
       if (!foul || !box.contains(foul)) return;
-      const tr = foul.closest('tr[data-i]');
+      const tr = foul.closest('[data-i]');
       const k = Number(foul.dataset.foul);
       const { draft, i } = update(tr, (d) => { d.raw[k] = d.raw[k] === 'X' ? '' : 'X'; });
       tr.querySelector(`input[data-k="${k}"]`).value = draft[i].raw[k];
@@ -180,7 +229,7 @@ window.SD = window.SD || {};
     });
     box.addEventListener('input', (e) => {
       const t = e.target;
-      const tr = t.closest('tr[data-i]');
+      const tr = t.closest('[data-i]');
       if (!tr || (t.dataset.f !== 'm' && t.dataset.f !== 'name')) return;
       update(tr, (d) => {
         if (t.dataset.f === 'm') {
@@ -203,16 +252,16 @@ window.SD = window.SD || {};
     });
     box.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.dataset.f === 'form') { update(t.closest('tr[data-i]'), (d) => { d.form = t.value; }); ctx.onChange(); return; }
+      if (t.dataset.f === 'form') { update(t.closest('[data-i]'), (d) => { d.form = t.value; }); ctx.onChange(); return; }
       if (t.dataset.f !== 'status') return;
-      const tr = t.closest('tr[data-i]');
+      const tr = t.closest('[data-i]');
       const { draft, i } = update(tr, (d) => {
         d.status = t.value;
         if (t.value !== 'Saviour') { d.student = null; d.name = ''; }
         if (t.value === 'None') d.raw = d.raw.map(() => '');
       });
       const uid = t.id.split('-who-')[0];
-      tr.outerHTML = rowHtml(ctx.config, ctx.event, draft[i], i, uid);
+      tr.outerHTML = tr.classList.contains('form-card') ? cardHtml(ctx.config, ctx.event, draft[i], i, uid) : rowHtml(ctx.config, ctx.event, draft[i], i, uid);
       ctx.onChange();
       const next = document.getElementById(t.value === 'Saviour' ? `${uid}-name-${i}` : `${uid}-who-${i}`);
       if (next) next.focus();
@@ -223,6 +272,7 @@ window.SD = window.SD || {};
       const all = Array.from(box.querySelectorAll('input[data-f=m]:not([disabled])'));
       const n = all[all.indexOf(e.target) + 1];
       if (n) n.focus();
+      else if (ctx.onLastEnter) ctx.onLastEnter();
     });
   }
 

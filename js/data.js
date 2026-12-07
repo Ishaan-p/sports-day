@@ -66,56 +66,78 @@ window.SD = window.SD || {};
     },
   };
 
+  /* ---------- sign-in ---------- */
+  // Everyone signs in with a user ID and password. The Sheet checks the password and hands back a signed
+  // session (valid about 20 hours) that this browser sends with every request. Nothing works without it.
+  let auth = store.get('jcsd-auth', null);
+  const authApi = {
+    get: () => (auth && auth.expires > Date.now() ? auth : null),
+    ok: (role) => { const a = authApi.get(); return !!a && (!role || a.role === role); },
+    set(a) { auth = a; store.set('jcsd-auth', a); emit(); },
+    clear() { auth = null; try { localStorage.removeItem('jcsd-auth'); } catch (e) { /* ignore */ } emit(); },
+  };
+
   /* ---------- Google Sheet connection ---------- */
-  // The data-entry app (entry.html) connects by itself with the built-in station connection (data/connection.js).
-  // HQ always uses the access code typed on its Setup page.
-  const builtin = window.SD_ENTRY_APP && window.JCSD_CONNECTION && window.JCSD_CONNECTION.url ? window.JCSD_CONNECTION : null;
-  let cloudCfg = store.get('jcsd-cloud', null) || (builtin ? { url: builtin.url, token: builtin.token } : { url: '', token: '' });
+  // The web app URL is built in (data/connection.js); it is useless without a login. HQ can also keep the
+  // access code from setup(), only to make the setup QR code for the native iPad app.
+  const builtin = window.JCSD_CONNECTION && window.JCSD_CONNECTION.url ? window.JCSD_CONNECTION : null;
+  let cloudCfg = Object.assign({ url: builtin ? builtin.url : '', token: '' }, store.get('jcsd-cloud', null) || {});
+  if (!cloudCfg.url && builtin) cloudCfg.url = builtin.url;
+  if (/^st-/.test(cloudCfg.token || '')) cloudCfg.token = ''; // the old public station code is no longer accepted
   const cloud = {
-    configured: () => !!(cloudCfg.url && cloudCfg.token),
+    configured: () => !!cloudCfg.url,
+    canSend: () => !!cloudCfg.url && (authApi.ok() || !!cloudCfg.token),
     settings: () => Object.assign({}, cloudCfg),
     save(url, token) {
-      cloudCfg = { url: String(url || '').trim(), token: String(token || '').trim() };
+      cloudCfg = { url: String(url || '').trim(), token: String(token == null ? cloudCfg.token : token).trim() };
       store.set('jcsd-cloud', cloudCfg);
       hq.state.cursor = 0;
       hq.save();
       emit();
     },
     setupText: () => JSON.stringify({ k: 'JCSD-SETUP', url: cloudCfg.url, token: cloudCfg.token }),
-    // A link to this website that connects a browser (e.g. a school iPad without the app) and opens the backup station.
-    joinLink: () => location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html#join=' + encodeURIComponent(JSON.stringify({ k: 'JCSD-JOIN', u: cloudCfg.url, t: cloudCfg.token })),
-    // Does the live web app accept the website's built-in station code? (No = it still runs old code.)
-    async stationCodeWorks() {
-      const c = window.JCSD_CONNECTION;
-      if (!c || !c.url) return null;
-      try {
-        const res = await fetch(c.url, { method: 'POST', redirect: 'follow', cache: 'no-store', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'hello', token: c.token }) });
-        const d = await res.json();
-        return !!d.ok;
-      } catch (e) { return null; }
-    },
-    async call(action, body, timeoutMs) {
-      if (!cloud.configured()) throw new Error('Not connected to the Google Sheet. Add the web app URL on the Setup page.');
+    // A link that opens the data-entry app on this website (no password inside: teachers sign in).
+    joinLink: () => location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html#join=' + encodeURIComponent(JSON.stringify({ k: 'JCSD-JOIN', u: cloudCfg.url })),
+    async post(body, timeoutMs) {
+      if (!cloudCfg.url) throw new Error('Not connected to the Google Sheet.');
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = setTimeout(() => ctrl && ctrl.abort(), timeoutMs || 30000);
       let res;
       try {
         res = await fetch(cloudCfg.url, {
-          method: 'POST', redirect: 'follow', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined,
+          method: 'POST', redirect: 'follow', cache: 'no-store', credentials: 'omit', signal: ctrl ? ctrl.signal : undefined,
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(Object.assign({ action, token: cloudCfg.token }, body || {})),
+          body: JSON.stringify(body),
         });
       } catch (e) {
-        throw new Error(e.name === 'AbortError' ? 'The Google Sheet took too long to answer.' : 'Could not reach the Google Sheet. Check the internet connection and the web app URL.');
+        throw new Error(e.name === 'AbortError' ? 'The Google Sheet took too long to answer.' : 'Could not reach the Google Sheet. Check the internet connection.');
       } finally { clearTimeout(timer); }
       let data;
       try { data = await res.json(); } catch (e) { throw new Error('The web app answered with a page instead of data. Deploy it with "Who has access: Anyone" and copy the URL that ends in /exec.'); }
       if (!data.ok) {
         const err = new Error(data.error || 'The Google Sheet refused the request.');
         err.info = data;
+        err.auth = !!data.auth;
         throw err;
       }
       return data;
+    },
+    async login(user, password, device) {
+      const d = await cloud.post({ action: 'login', user: String(user || '').trim().toLowerCase(), password: String(password || ''), device: device || '' }, 30000);
+      // The session is valid for about 20 hours from the Sheet's clock; use this device's clock for the same length.
+      authApi.set({ session: d.session, user: d.user, role: d.role, station: d.station, name: d.name, expires: Date.now() + (d.expires - d.serverTime) - 60000 });
+      return authApi.get();
+    },
+    async call(action, body, timeoutMs) {
+      if (!cloudCfg.url) throw new Error('Not connected to the Google Sheet.');
+      const a = authApi.get();
+      if (!a && !cloudCfg.token) { const e = new Error('Sign in to send to HQ. Saved results are safe on this device.'); e.auth = true; throw e; }
+      try {
+        return await cloud.post(Object.assign({ action }, a ? { session: a.session } : { token: cloudCfg.token }, body || {}), timeoutMs);
+      } catch (e) {
+        if (e.auth && a) authApi.clear();
+        throw e;
+      }
     },
   };
 
@@ -168,7 +190,7 @@ window.SD = window.SD || {};
 
     async push() {
       const s = hq.state;
-      if (!cloud.configured() || !s.queue.length || hq.pushing) return;
+      if (!cloud.canSend() || !s.queue.length || hq.pushing) return;
       hq.pushing = true;
       try {
         while (s.queue.length) {
@@ -191,14 +213,10 @@ window.SD = window.SD || {};
     },
     async pull() {
       const s = hq.state;
-      if (!cloud.configured() || hq.pullingNow) return;
+      if (!cloud.canSend() || hq.pullingNow) return;
       hq.pullingNow = true;
       try {
-        const url = cloudCfg.url + (cloudCfg.url.indexOf('?') >= 0 ? '&' : '?') + 'action=dump&token=' + encodeURIComponent(cloudCfg.token) + '&since=' + s.cursor;
-        const res = await fetch(url, { cache: 'no-store', redirect: 'follow' });
-        let d;
-        try { d = await res.json(); } catch (e) { throw new Error('The web app answered with a page instead of data. Check it is deployed with access "Anyone".'); }
-        if (!d.ok) throw new Error(d.error || 'The Google Sheet refused the request.');
+        const d = await cloud.call('dump', { since: s.cursor }, 45000);
         if (d.full) {
           // First contact: anything this computer has that the Sheet does not (e.g. imported while offline) is sent up.
           const inCloud = {};
@@ -274,6 +292,7 @@ window.SD = window.SD || {};
   };
 
   SD.store = store;
+  SD.auth = authApi;
   SD.cfg = cfg;
   SD.cloud = cloud;
   SD.hqdb = hq;

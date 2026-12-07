@@ -1,10 +1,11 @@
-/* JC Sports Day website: start-up, switching between HQ and Backup station, keeping things fresh. */
+/* JC Sports Day website: start-up (HQ sign-in), switching between HQ and Backup station, keeping things fresh. */
 window.SD = window.SD || {};
 (function (SD) {
   'use strict';
-  const { icon, modal } = SD.ui;
+  const { icon, modal, esc } = SD.ui;
   const MODE_KEY = 'jcsd-mode';
   let mode = SD.store.get(MODE_KEY, 'hq');
+  let started = false;
 
   function applyMode() {
     document.getElementById('view-station').hidden = mode !== 'station';
@@ -12,11 +13,13 @@ window.SD = window.SD || {};
     document.querySelectorAll('[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); });
   }
   function rerender() {
+    if (!SD.auth.ok('hq')) { showLogin(); return; }
     const a = document.activeElement;
     const id = a && a.id;
     let sel = null;
     try { if (id && typeof a.selectionStart === 'number') sel = [a.selectionStart, a.selectionEnd]; } catch (e) { sel = null; }
     applyMode();
+    topbar();
     if (mode === 'station') SD.station.render(); else SD.hq.render();
     if (id) {
       const n = document.getElementById(id);
@@ -28,6 +31,26 @@ window.SD = window.SD || {};
     return SD.ui.modalOpen() || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName));
   }
 
+  // The whole dashboard is behind an HQ sign-in. (The data itself is protected by the Google Sheet,
+  // which refuses every request without a valid HQ session.)
+  function showLogin() {
+    document.getElementById('view-hq').hidden = true;
+    document.getElementById('view-station').hidden = true;
+    document.getElementById('topbar').hidden = true;
+    let box = document.getElementById('view-login');
+    if (!box) { box = document.createElement('main'); box.id = 'view-login'; box.className = 'login-view'; document.body.insertBefore(box, document.getElementById('modal-root')); }
+    box.hidden = false;
+    if (box.dataset.shown) return;
+    box.dataset.shown = '1';
+    box.innerHTML = SD.ui.loginHtml({ eyebrow: 'JC Sports Day · HQ', title: 'HQ sign-in', sub: 'For the innovation team. Teachers enter results at <b>entry.html</b> with their own login.', hqOnly: true });
+    SD.ui.bindLogin(box, { hqOnly: true, device: 'HQ website', onDone: () => { box.hidden = true; box.dataset.shown = ''; box.innerHTML = ''; document.getElementById('topbar').hidden = false; start(); } });
+  }
+  function topbar() {
+    const a = SD.auth.get();
+    const r = document.getElementById('tb-right');
+    if (r) r.innerHTML = a ? `<span class="tb-user">${icon('shield')}${esc(a.user)}</span><button class="btn ghost sm" data-signout>${icon('logout')}Sign out</button>` : '';
+  }
+
   function boot() {
     document.getElementById('topbar').innerHTML = `
       <div class="tb-brand"><span class="brand-mark sm">JC</span><b>Sports Day</b></div>
@@ -37,34 +60,28 @@ window.SD = window.SD || {};
       </div>
       <span class="tb-right" id="tb-right"></span>`;
     document.getElementById('topbar').addEventListener('click', (e) => {
+      if (e.target.closest('[data-signout]')) {
+        modal({ icon: 'logout', title: 'Sign out of HQ?', body: '<p>Results stored on this computer stay here. Sign in again to see them.</p>', actions: [{ label: 'Cancel' }, { label: 'Sign out', kind: 'primary', onClick: () => { SD.auth.clear(); location.reload(); } }] });
+        return;
+      }
       const b = e.target.closest('[data-mode]');
       if (!b) return;
       if (b.dataset.mode === 'station' && mode !== 'station' && !SD.store.get('jcsd-station-seen', false)) {
         modal({
-          icon: 'ipad', title: 'Backup station', body: '<p>This is the browser version of the iPad app, for a device whose app is not working. Results are saved in this browser and downloaded as CSV files. Stations should normally use the iPad app.</p>',
+          icon: 'ipad', title: 'Backup station', body: '<p>This is the data-entry app inside the HQ dashboard, for typing in a station\'s results from this computer. Teachers normally use entry.html on their own device.</p>',
           actions: [{ label: 'Cancel' }, { label: 'Open the backup station', kind: 'primary', onClick: () => { SD.store.set('jcsd-station-seen', true); setMode('station'); } }],
         });
         return;
       }
       setMode(b.dataset.mode);
     });
-    // "Join" link from HQ's Setup page (scanned with an iPad camera): connect to the Sheet, open the backup station.
-    const join = /^#join=(.+)$/.exec(location.hash || '');
-    if (join) {
-      try {
-        const j = JSON.parse(decodeURIComponent(join[1]));
-        if (j.k === 'JCSD-JOIN' && j.u && j.t) {
-          SD.cloud.save(j.u, j.t);
-          SD.store.set('jcsd-station-seen', true);
-          SD.store.set(MODE_KEY, 'station');
-          mode = 'station';
-          SD.cloud.call('config', {}, 60000)
-            .then((r) => { SD.cfg.set(r.config, 'Loaded from the Google Sheet'); SD.ui.toast('Connected to HQ. Setup downloaded.'); })
-            .catch((e) => SD.ui.toast('Connected, but the setup could not be downloaded: ' + e.message + ' Scan the code again on Wi-Fi.', 'bad'));
-        }
-      } catch (e) { SD.ui.toast('That link is damaged. Scan the code on HQ\'s Setup page again.', 'bad'); }
-      try { history.replaceState(null, '', '#station'); } catch (e) { /* ignore */ }
-    }
+    if (/^#join=/.test(location.hash || '')) { try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ } }
+    if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => { /* offline use is a bonus */ });
+    if (SD.auth.ok('hq')) start(); else showLogin();
+  }
+  function start() {
+    if (started) { rerender(); return; }
+    started = true;
     const h = (location.hash || '').replace('#', '');
     if (h === 'station') mode = 'station';
     else if (h) { mode = 'hq'; SD.hq.setPage(h); }
@@ -73,14 +90,11 @@ window.SD = window.SD || {};
     SD.onChange(() => { if (!busy() || mode === 'hq') rerender(); });
     rerender();
     // Pull from the Google Sheet every 15 seconds while HQ is open.
-    const tick = () => { if (SD.cloud.configured() && mode === 'hq') SD.hqdb.pull(); };
+    const tick = () => { if (SD.cloud.canSend() && mode === 'hq') SD.hqdb.pull(); };
     tick();
     setInterval(tick, 15000);
-    setInterval(() => { if (!busy() && mode === 'hq') SD.hq.render(); }, 30000);
+    setInterval(() => { if (!busy() && mode === 'hq' && SD.auth.ok('hq')) SD.hq.render(); }, 30000);
     window.addEventListener('online', tick);
-    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-      navigator.serviceWorker.register('sw.js').catch(() => { /* offline use is a bonus */ });
-    }
   }
   function setMode(m) {
     mode = m;

@@ -3,7 +3,7 @@ window.SD = window.SD || {};
 (function (SD) {
   'use strict';
   const J = window.JCSD;
-  const { esc, icon, modal, toast, houseTag, medal, clock, list } = SD.ui;
+  const { esc, icon, sportIcon, modal, toast, houseTag, medal, clock, list } = SD.ui;
 
   const PAGES = [
     { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
@@ -81,10 +81,10 @@ window.SD = window.SD || {};
     const rv = reviewCounts();
     return `${head('Sports Day Scoring', 'Results arrive from every station, merge automatically and score the houses live.')}
       <div class="stats">
-        <button class="stat" data-page="events"><span class="stat-k">Events received</span><span class="stat-v">${c.received}<small>/ ${C().events.length}</small></span></button>
-        <button class="stat ${c.awaiting ? 'is-warn' : ''}" data-page="review"><span class="stat-k">Awaiting results</span><span class="stat-v">${c.awaiting}</span><span class="stat-s">${c.awaiting ? 'Finished, not received yet' : 'Nothing missing'}</span></button>
-        <button class="stat ${recs.length ? 'is-gold' : ''}" data-page="records"><span class="stat-k">Records broken</span><span class="stat-v">${recs.length}</span></button>
-        <button class="stat ${rv.total ? 'is-info' : ''}" data-page="review"><span class="stat-k">Things to review</span><span class="stat-v">${rv.total}</span></button>
+        <button class="stat" data-page="events"><span class="stat-k">${icon('flag')}Events received</span><span class="stat-v">${c.received}<small>/ ${C().events.length}</small></span></button>
+        <button class="stat ${c.awaiting ? 'is-warn' : ''}" data-page="review"><span class="stat-k">${icon('alert')}Awaiting results</span><span class="stat-v">${c.awaiting}</span><span class="stat-s">${c.awaiting ? 'Finished, not received yet' : 'Nothing missing'}</span></button>
+        <button class="stat ${recs.length ? 'is-gold' : ''}" data-page="records"><span class="stat-k">${icon('trophy')}New records</span><span class="stat-v">${recs.filter((r) => r.confirmed).length}</span><span class="stat-s">${recs.filter((r) => !r.confirmed).length ? recs.filter((r) => !r.confirmed).length + ' to confirm' : 'Confirmed on the iPads or here'}</span></button>
+        <button class="stat ${rv.total ? 'is-info' : ''}" data-page="review"><span class="stat-k">${icon('check2')}Things to review</span><span class="stat-v">${rv.total}</span></button>
       </div>
       <div class="dash">
         <section class="card d-lb">${leaderboard(st.totals)}</section>
@@ -110,10 +110,15 @@ window.SD = window.SD || {};
     if (ui.evTab === 'received') evs = evs.sort((a, b) => R()[b.id].receivedAt - R()[a.id].receivedAt);
     return `<div class="card-h"><h3>Events</h3><button class="link" data-page="events">View all</button></div>
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${ui.evTab === k}" class="tab ${ui.evTab === k ? 'on' : ''}" data-tab="${k}">${l}<em>${C().events.filter((e) => statusOf(e) === k).length}</em></button>`).join('')}</div>
-      ${evs.length ? `<ul class="ev-rows">${evs.slice(0, 7).map((e) => `<li><button class="ev-row" data-open-ev="${esc(e.id)}"><span class="ev-t">${esc(e.time || '')}</span><span class="ev-n"><b>${esc(e.title)}</b><span>${esc(stationName(e.station))}</span></span>${STATUS_CHIP[statusOf(e)]}</button></li>`).join('')}</ul>`
+      ${evs.length ? `<ul class="ev-rows">${evs.slice(0, 7).map((e) => `<li><button class="ev-row" data-open-ev="${esc(e.id)}"><span class="ev-t">${esc(e.time || '')}</span><span class="ev-n">${sportIcon(e.sportName, 'sm')}<span><b>${esc(e.title)}</b><span>${esc(stationName(e.station))}</span></span></span>${STATUS_CHIP[statusOf(e)]}</button></li>`).join('')}</ul>`
         : `<p class="empty">${ui.evTab === 'awaiting' ? 'Every finished event has reached HQ.' : 'Nothing here right now.'}</p>`}`;
   }
-  const stationName = (id) => (id === J.ANY_STATION ? 'Any station' : (C().stations.find((s) => s.id === id) || { name: id }).name);
+  const stationName = (id) => {
+    if (id === J.ANY_STATION) return 'Any station';
+    const names = String(id || '').split(',').filter(Boolean).map((x) => (C().stations.find((s) => s.id === x) || { name: x }).name);
+    return names.length > 2 ? names[0] + ' +' + (names.length - 1) + ' more' : names.join(' + ');
+  };
+  const teacherOf = (ev) => J.stationIdsOf(ev).map((x) => (C().stations.find((s) => s.id === x) || {}).teacher).filter(Boolean).join(', ');
   // Which stations have sent results for this event (several teachers may record the same event).
   const savedBy = (res) => J.payloadsOf(res).map((p) => p.station);
   function latestCard(sc) {
@@ -123,13 +128,13 @@ window.SD = window.SD || {};
     if (!ev) return '<div class="card-h"><h3>Latest result</h3></div><p class="empty">The latest result is for an event not in the current setup.</p>';
     const rk = J.rank(ev.kind, J.rowsOf(res));
     return `<div class="card-h"><h3>Latest result</h3><button class="link" data-open-ev="${esc(ev.id)}">Open</button></div>
-      <div class="latest-meta"><b>${esc(ev.title)}</b><span class="chip">${sourceIcon(res.source)}${esc(res.source)} · v${res.version} · ${clock(res.receivedAt)}</span></div>
+      <div class="latest-meta">${sportIcon(ev.sportName)}<b>${esc(ev.title)}</b><span class="chip">${sourceIcon(res.source)}${esc(res.source)} · v${res.version} · ${clock(res.receivedAt)}</span></div>
       <div class="table-wrap"><table class="data compact"><thead><tr><th>Pos</th><th>Competitor</th><th>Form</th><th class="num">Mark</th><th class="num">Pts</th></tr></thead>
       <tbody>${rk.podium.slice(0, 6).map((r) => `<tr><td>${medal(r.place)}</td><td>${esc(r.name)}</td><td>${houseTag(J.classLabel(C(), ev, r.form), r.form)}</td><td class="num">${J.formatMark(ev.kind, r.best)}</td><td class="num"><b>${J.pointsFor(r.place, rk.entrants, sc)}</b></td></tr>`).join('')}</tbody></table></div>`;
   }
   function stationsCard() {
     const s = SD.hqdb.state;
-    return `<div class="card-h"><h3>Stations</h3><span class="muted sm">${SD.cloud.configured() ? 'Check-ins and iPads, live from the Sheet' : 'Connect the Sheet to see check-ins'}</span></div>
+    return `<div class="card-h"><h3>Stations</h3><span class="muted sm">${SD.cloud.canSend() ? 'Check-ins and devices, live from the Sheet' : 'Connect the Sheet to see check-ins'}</span></div>
       <div class="table-wrap"><table class="data compact"><thead><tr><th>Station</th><th>Teacher</th><th>Device</th><th class="num">Received</th><th>Last seen</th></tr></thead><tbody>
       ${C().stations.map((stn) => {
         const ci = s.checkins[stn.id];
@@ -149,7 +154,7 @@ window.SD = window.SD || {};
   }
   function recordsCard(recs) {
     return `<div class="card-h"><h3>New school records</h3><button class="link" data-page="records">All records</button></div>
-      ${recs.length ? `<ul class="rec-list">${recs.slice(0, 4).map((r) => `<li><button class="rec-item" data-open-ev="${esc(r.event.id)}">${icon('star')}<div><b>${esc(r.event.title)}</b><span>${esc(r.row.name)} · ${esc(J.classLabel(C(), r.event, r.row.form))} · <b>${J.formatMark(r.event.kind, r.row.best)}</b> (was ${J.formatMark(r.event.kind, r.old.value)})</span></div></button></li>`).join('')}</ul>` : '<p class="empty">No records broken yet.</p>'}`;
+      ${recs.length ? `<ul class="rec-list">${recs.slice(0, 4).map((r) => `<li><button class="rec-item ${r.confirmed ? '' : 'maybe'}" data-open-ev="${esc(r.event.id)}">${icon('star')}<div><b>${esc(r.event.title)}</b> ${r.confirmed ? '<span class="chip gold">Confirmed</span>' : '<span class="chip warn">Confirm?</span>'}<span>${esc(r.row.name)} · ${esc(J.classLabel(C(), r.event, r.row.form))} · <b>${J.formatMark(r.event.kind, r.row.best)}</b> (was ${J.formatMark(r.event.kind, r.old.value)})</span></div></button></li>`).join('')}</ul>` : '<p class="empty">No records broken yet.</p>'}`;
   }
   function yearCard(byYear, totals) {
     return `<div class="card-h"><h3>Points by year</h3><span class="muted sm">Replaces last year's Points tab</span></div>
@@ -168,7 +173,7 @@ window.SD = window.SD || {};
   function events() {
     const f = ui.filters;
     const opts = (id, label, items, val) => `<label class="filter"><span>${label}</span><select id="${id}" data-filter="${id.replace('f-', '')}"><option value="">All</option>${items.map(([v, l]) => `<option value="${esc(v)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
-    const evs = C().events.filter((e) => (!f.station || e.station === f.station || e.station === J.ANY_STATION) && (!f.year || e.year === f.year) && (!f.gender || e.gender === f.gender) && (!f.status || statusOf(e) === f.status));
+    const evs = C().events.filter((e) => (!f.station || J.stationIdsOf(e).indexOf(f.station) >= 0 || e.station === J.ANY_STATION) && (!f.year || e.year === f.year) && (!f.gender || e.gender === f.gender) && (!f.status || statusOf(e) === f.status));
     return `${head('Events', `${C().events.length} events across ${C().stations.length} stations. Open an event to see its results and history, correct it, or type in results from a photo.`)}
       <div class="filters">
         ${opts('f-station', 'Station', C().stations.map((s) => [s.id, s.name]), f.station)}
@@ -183,7 +188,7 @@ window.SD = window.SD || {};
           const rk = res ? J.rank(e.kind, J.rowsOf(res)) : null;
           const win = rk ? rk.podium[0] : null;
           const rc = rk ? J.recordCheck(e.kind, rk, C().records[e.id]) : null;
-          return `<tr data-open-ev="${esc(e.id)}" tabindex="0"><td class="num">${esc(e.time || '')}</td><td><b>${esc(e.title)}</b>${rc ? ` <span class="chip gold">${icon('star')}Record</span>` : ''}</td><td>${esc(stationName(e.station))}</td>
+          return `<tr data-open-ev="${esc(e.id)}" tabindex="0"><td class="num">${esc(e.time || '')}</td><td><span class="ev-cell">${sportIcon(e.sportName, 'sm')}<b>${esc(e.title)}</b></span>${rc ? ` <span class="chip gold">${icon('star')}${J.recordConfirmed(res, rc) ? 'New record' : 'Record?'}</span>` : ''}</td><td>${esc(stationName(e.station))}</td>
             <td>${STATUS_CHIP[statusOf(e)]}${res && res.conflict ? ' <span class="chip warn">Review</span>' : ''}</td>
             <td>${win ? `${houseTag(J.classLabel(C(), e, win.form), win.form)} ${esc(win.name)}` : '–'}</td><td>${res ? 'v' + res.version : '–'}</td><td>${res ? `${sourceIcon(res.source)} ${esc(res.source)}` : '–'}</td></tr>`;
         }).join('')}</tbody></table></div></section>`;
@@ -197,7 +202,7 @@ window.SD = window.SD || {};
       modal({
         icon: 'events', eyebrow: `${ev.time || ''} · ${stationName(ev.station)}`, title: ev.title,
         body: `<p>${statusOf(ev) === 'awaiting' ? '<b>This event has finished but its results have not reached HQ.</b> Radio the station, send a runner for the QR code, or check the photos.' : 'No results yet.'}</p>
-          <ul class="facts"><li>Station: ${esc(stationName(ev.station))} ${(C().stations.find((s) => s.id === ev.station) || {}).teacher ? ` (${esc(C().stations.find((s) => s.id === ev.station).teacher)})` : ''}</li>${C().records[ev.id] ? `<li>School record: ${J.formatMark(ev.kind, C().records[ev.id].value)}, ${esc(C().records[ev.id].holder)}</li>` : ''}</ul>`,
+          <ul class="facts"><li>Stations: ${esc(stationName(ev.station))}${teacherOf(ev) ? ` (${esc(teacherOf(ev))})` : ''}</li>${C().records[ev.id] ? `<li>School record: ${J.formatMark(ev.kind, C().records[ev.id].value)}, ${esc(C().records[ev.id].holder)}</li>` : ''}</ul>`,
         actions: [{ label: 'Close' }, { label: 'Type in results from paper or a photo', kind: 'primary', icon: 'edit', onClick: () => { openEditor(ev); return true; } }],
       });
       return;
@@ -205,6 +210,7 @@ window.SD = window.SD || {};
     const sc = SD.hqdb.scoring();
     const rk = J.rank(ev.kind, J.rowsOf(res));
     const rc = J.recordCheck(ev.kind, rk, C().records[ev.id]);
+    const recOk = J.recordConfirmed(res, rc);
     const field = ev.kind === 'field';
     const sorted = rk.rows.slice().sort((a, b) => (a.place || 99) - (b.place || 99));
     const csv = J.payloadCsv(C(), res);
@@ -213,8 +219,8 @@ window.SD = window.SD || {};
       body: `<div class="meta-chips"><span class="chip">v${res.version}</span><span class="chip">${icon('ipad')}${esc(res.device)}</span><span class="chip">${esc(res.teacher || '')}</span><span class="chip">Saved ${clock(res.savedAt)}</span><span class="chip">${sourceIcon(res.source)}${esc(res.source)} ${clock(res.receivedAt)}</span><span class="chip">Checksum ${esc(res.hash)}</span></div>
         ${res.devices ? `<div class="note info">Recorded on ${res.devices.length} devices: ${res.devices.map((d) => `<b>${esc(d.teacher || '?')}</b> on ${esc(d.device)} (v${d.version}, ${clock(d.savedAt)})`).join(', ')}. Their results are combined form by form.</div>` : ''}
         ${(res.clashes || []).length ? `<div class="note warn"><b>${res.clashes.length} form${res.clashes.length === 1 ? '' : 's'} recorded differently on two devices.</b> The latest save is used for now. Check with the teachers, then press <b>Correct these results</b> and save the right marks: an HQ correction settles it.<ul class="clash-list">${res.clashes.map((c) => `<li><b>${esc(J.classLabel(C(), ev, c.form))}</b>: ${c.options.map((o) => `${esc(o.row.name || (o.row.student ? J.studentName(C(), o.row.student) : '') || '–')} ${esc(o.row.m.map((v) => J.formatMark(ev.kind, v)).join(' / '))} <span class="muted">(${esc(o.teacher || o.device)}, ${clock(o.savedAt)})</span>`).join(' <i>vs</i> ')}</li>`).join('')}</ul></div>` : (res.conflict ? '<div class="note warn">Two devices sent different results. The later save is shown. Check with the station before finalising.</div>' : '')}
-        ${(res.flags || []).length ? `<div class="note warn">${res.flags.map(esc).join('<br>')}</div>` : ''}
-        ${rc ? `<div class="record-banner">${icon('star')}<div><div class="rb-k">New school record</div><div class="rb-main">${esc(rc.row.name)} · ${esc(J.classLabel(C(), ev, rc.row.form))} · ${J.formatMark(ev.kind, rc.row.best)}</div><div class="rb-sub">Previous: ${J.formatMark(ev.kind, rc.old.value)}, ${esc(rc.old.holder)} ${rc.old.set ? '(' + esc(rc.old.set) + ')' : ''}</div></div></div>` : ''}
+        ${J.warningFlags(res.flags).length ? `<div class="note warn">${J.warningFlags(res.flags).map(esc).join('<br>')}</div>` : ''}
+        ${rc ? `<div class="record-banner ${recOk ? '' : 'maybe'}">${icon('star')}<div><div class="rb-k">${recOk ? 'New school record · confirmed' : 'Possible new school record · not confirmed yet'}</div><div class="rb-main">${esc(rc.row.name)} · ${esc(J.classLabel(C(), ev, rc.row.form))} · ${J.formatMark(ev.kind, rc.row.best)}</div><div class="rb-sub">Previous: ${J.formatMark(ev.kind, rc.old.value)}, ${esc(rc.old.holder)} ${rc.old.set ? '(' + esc(rc.old.set) + ')' : ''}${recOk ? '. It replaces the old record on the New records tab.' : '. Check it with the station, then press Confirm record. Until then the old record stands.'}</div></div></div>` : ''}
         <div class="table-wrap"><table class="data compact"><thead><tr><th>Pos</th><th>Form</th><th>Competitor</th><th>Status</th>${field ? J.rowsOf(res)[0].m.map((_, k) => `<th class="num">D${k + 1}</th>`).join('') : ''}<th class="num">${field ? 'Best' : 'Time'}</th><th class="num">Pts</th></tr></thead><tbody>
           ${sorted.map((r) => `<tr class="${r.status === 'None' ? 'dim' : ''}"><td>${medal(r.place)}</td><td>${houseTag(J.classLabel(C(), ev, r.form), r.form)}</td><td>${esc(r.name || '–')}</td><td>${r.status === 'None' ? 'Did not compete' : r.status}</td>
             ${field ? r.m.map((v) => `<td class="num">${J.formatMark(ev.kind, v).replace(' m', '')}</td>`).join('') : ''}<td class="num"><b>${J.formatMark(ev.kind, r.best)}</b></td><td class="num">${J.pointsFor(r.place, rk.entrants, sc)}</td></tr>`).join('')}
@@ -224,8 +230,24 @@ window.SD = window.SD || {};
       actions: [
         { label: 'Copy CSV', icon: 'copy', onClick: () => { SD.ui.copyText(csv); return true; } },
         { label: 'Download CSV', icon: 'download', onClick: () => { SD.ui.download(`${ev.file}_v${res.version}.csv`, csv); return true; } },
+        ...(rc && !recOk ? [{ label: 'Confirm record', icon: 'trophy', onClick: () => { setTimeout(() => confirmRecord(ev), 0); } }] : []),
         { label: 'Correct these results', icon: 'edit', kind: 'primary', onClick: () => { openEditor(ev); return true; } },
       ],
+    });
+  }
+  // HQ confirms a record: the same results are saved again from HQ with the confirmation attached.
+  function confirmRecord(ev) {
+    const res = R()[ev.id];
+    const rc = res && J.recordCheck(ev.kind, J.rank(ev.kind, J.rowsOf(res)), C().records[ev.id]);
+    if (!rc) return;
+    modal({
+      tone: 'gold', icon: 'trophy', eyebrow: ev.title, title: 'Confirm the new school record?',
+      body: `<div class="rec-compare"><div class="rc-new"><span class="eyebrow">Today</span><b>${J.formatMark(ev.kind, rc.row.best)}</b><span>${esc(rc.row.name)} · ${esc(J.classLabel(C(), ev, rc.row.form))}</span></div><div class="rc-vs">beats</div><div class="rc-old"><span class="eyebrow">Record</span><b>${J.formatMark(ev.kind, rc.old.value)}</b><span>${esc(rc.old.holder)}${rc.old.set ? ' · ' + esc(rc.old.set) : ''}</span></div></div><p>Only confirm after checking the mark with the station. The results are not changed; HQ saves the same results again with the confirmation.</p>`,
+      actions: [{ label: 'Cancel' }, { label: 'Confirm new record', kind: 'primary', icon: 'trophy', onClick: () => {
+        const rows = J.rowsOf(res).map((r) => Object.assign({}, r, { m: r.m.slice() }));
+        const out = SD.hqdb.saveFromHQ(ev, rows, [J.recordFlag(ev.kind, rc.row)]);
+        toast(`${ev.title}: record confirmed (${J.OUTCOME_TEXT[out.outcome] || out.outcome})`, 'gold');
+      } }],
     });
   }
 
@@ -297,7 +319,8 @@ window.SD = window.SD || {};
   function inboxLogBody(log) {
     return `<div class="card-h pad"><h3>Activity</h3><span class="muted sm">Latest first</span></div>
         ${log.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Time</th><th>Where</th><th>Route</th><th>Event</th><th>Version</th><th>From</th><th>Result</th></tr></thead><tbody>
-          ${log.map((l) => { const ev = J.eventOf(C(), l.eventId); if (l.source === 'Check-in') return `<tr><td class="num">${clock(l.at)}</td><td>${esc(l.where)}</td><td>${icon('ipad')} Check-in</td><td>${esc(stationName(l.reason))}</td><td>–</td><td>${esc(l.device || '–')}</td><td><span class="chip ${l.outcome === 'checked-out' ? 'warn' : 'ok'}">${esc(J.OUTCOME_TEXT[l.outcome] || l.outcome)}</span></td></tr>`; return `<tr><td class="num">${clock(l.at)}</td><td>${esc(l.where)}</td><td>${sourceIcon(l.source)} ${esc(l.source)}</td><td>${ev ? `<button class="link" data-open-ev="${esc(l.eventId)}">${esc(ev.title)}</button>` : esc(l.eventId || '–')}</td><td>${l.version ? 'v' + l.version : '–'}</td><td>${esc(l.device || '–')}</td><td>${outcomeChip(l.outcome)}${l.reason ? `<div class="muted sm">${esc(l.reason)}</div>` : ''}</td></tr>`; }).join('')}
+          ${log.map((l) => { const ev = J.eventOf(C(), l.eventId); if (l.source === 'Login') return `<tr><td class="num">${clock(l.at)}</td><td>${esc(l.where)}</td><td>${icon('key')} Sign-in</td><td>${esc(l.reason || '–')}</td><td>–</td><td>${esc(l.device || '–')}</td><td><span class="chip ${l.outcome === 'signed-in' ? 'ok' : 'bad'}">${esc(J.OUTCOME_TEXT[l.outcome] || l.outcome)}</span></td></tr>`;
+          if (l.source === 'Check-in') return `<tr><td class="num">${clock(l.at)}</td><td>${esc(l.where)}</td><td>${icon('ipad')} Check-in</td><td>${esc(stationName(l.reason))}</td><td>–</td><td>${esc(l.device || '–')}</td><td><span class="chip ${l.outcome === 'checked-out' ? 'warn' : 'ok'}">${esc(J.OUTCOME_TEXT[l.outcome] || l.outcome)}</span></td></tr>`; return `<tr><td class="num">${clock(l.at)}</td><td>${esc(l.where)}</td><td>${sourceIcon(l.source)} ${esc(l.source)}</td><td>${ev ? `<button class="link" data-open-ev="${esc(l.eventId)}">${esc(ev.title)}</button>` : esc(l.eventId || '–')}</td><td>${l.version ? 'v' + l.version : '–'}</td><td>${esc(l.device || '–')}</td><td>${outcomeChip(l.outcome)}${l.reason ? `<div class="muted sm">${esc(l.reason)}</div>` : ''}</td></tr>`; }).join('')}
         </tbody></table></div>` : '<p class="empty pad">Nothing received yet.</p>'}`;
   }
   function showImport(before, results) {
@@ -339,14 +362,16 @@ window.SD = window.SD || {};
     const s = SD.hqdb.state;
     const awaiting = C().events.filter((e) => statusOf(e) === 'awaiting');
     const conflicts = res.filter((r) => r.conflict);
-    const flagged = res.filter((r) => (r.flags || []).length);
+    const flagged = res.filter((r) => J.payloadsOf(r).some((p) => J.warningFlags(p.flags).length));
+    const toConfirm = J.recordsBroken(C(), R()).filter((b) => !b.confirmed);
+    const badLogins = s.cloudLog.filter((l) => l.source === 'Login' && l.outcome !== 'signed-in' && Date.now() - l.at < 3600000);
     const rejected = s.db.log.concat(s.cloudLog).filter((l) => l.outcome === 'rejected');
     const names = {};
     s.devices.forEach((d) => { (names[d.device] = names[d.device] || []).push(d.deviceUid); });
     const clashes = Object.keys(names).filter((n) => names[n].length > 1);
     const oldSetup = s.devices.filter((d) => d.checkedIn && d.configVersion && d.configVersion !== C().version);
     const unknown = res.filter((r) => !J.eventOf(C(), r.eventId));
-    return { awaiting, conflicts, flagged, rejected, clashes, oldSetup, unknown, total: awaiting.length + conflicts.length + flagged.length + rejected.length + clashes.length + oldSetup.length + unknown.length };
+    return { awaiting, conflicts, flagged, rejected, clashes, oldSetup, unknown, toConfirm, badLogins, total: awaiting.length + conflicts.length + flagged.length + rejected.length + clashes.length + oldSetup.length + unknown.length + toConfirm.length };
   }
   function review() {
     const r = reviewCounts();
@@ -356,6 +381,7 @@ window.SD = window.SD || {};
     return `${head('Review', 'Stage 3: check nothing is missing, damaged or disputed before the points are announced.')}
       ${C().date ? '' : '<div class="note warn">No event date is set, so the site cannot tell which events are late. Add "Event date" (like 2027-05-24) on the Settings tab of the Google Sheet and load the setup again.</div>'}
       <div class="checks">
+        ${box('gold', 'Records to confirm', r.toConfirm.map((b) => `<li>${evLink(b.event.id)} <span class="muted">${esc(b.row.name)} · ${J.formatMark(b.event.kind, b.row.best)}</span></li>`).join(''), 'No unconfirmed records.', r.toConfirm.length)}
         ${box('warn', 'Events awaiting results', r.awaiting.map((e) => `<li>${evLink(e.id)} <span class="muted">${esc(stationName(e.station))} · due ${esc(e.time)}</span></li>`).join(''), 'Every finished event is in.', r.awaiting.length)}
         ${box('warn', 'Conflicts to check', r.conflicts.map((x) => `<li>${evLink(x.eventId)}</li>`).join(''), 'No two devices disagree.', r.conflicts.length)}
         ${box('info', 'Saved despite a warning or from an edited file', r.flagged.map((x) => `<li>${evLink(x.eventId)} <span class="muted">v${x.version}</span></li>`).join(''), 'Nothing was overridden.', r.flagged.length)}
@@ -363,6 +389,7 @@ window.SD = window.SD || {};
         ${box('warn', 'iPads sharing a name', r.clashes.map((n) => `<li>${esc(n)}: rename one in its Settings</li>`).join(''), 'Every iPad has its own name.', r.clashes.length)}
         ${box('warn', 'iPads with old setup data', r.oldSetup.map((d) => `<li>${esc(d.device)} (${esc(d.station)}): Settings › Download setup from HQ</li>`).join(''), 'All checked-in iPads match.', r.oldSetup.length)}
         ${box('warn', 'Results for events not in the setup', r.unknown.map((x) => `<li>${esc(x.eventId)} from ${esc(x.device)}</li>`).join(''), 'None.', r.unknown.length)}
+        ${box('warn', 'Wrong passwords in the last hour', r.badLogins.slice(0, 12).map((l) => `<li>${esc(l.reason || '?')} <span class="muted">${clock(l.at)}${l.device ? ' · ' + esc(l.device) : ''} · ${esc(J.OUTCOME_TEXT[l.outcome] || l.outcome)}</span></li>`).join(''), 'No failed sign-ins.', r.badLogins.length)}
         ${box('plain', 'Did not compete', `<li class="muted">${dnc} form entries had no competitor. They score 0.</li>`, 'Every form had a competitor.', dnc)}
       </div>`;
   }
@@ -377,7 +404,7 @@ window.SD = window.SD || {};
     const highlights = [
       `${C().title}: ${hs[0].pts ? hs[0].name + ' lead with ' + hs[0].pts + ' points' : 'no points yet'}${hs[1] && hs[0].pts ? ', ahead of ' + hs[1].name + ' (' + hs[1].pts + ')' : ''}.`,
       `${done} of ${C().events.length} events completed.`,
-      recs.length ? `${recs.length} school record${recs.length === 1 ? '' : 's'} broken: ` + recs.map((r) => `${r.row.name} (${J.classLabel(C(), r.event, r.row.form)}), ${r.event.title}, ${J.formatMark(r.event.kind, r.row.best)}`).join('; ') + '.' : 'No school records broken.',
+      recs.filter((r) => r.confirmed).length ? `${recs.filter((r) => r.confirmed).length} school record${recs.filter((r) => r.confirmed).length === 1 ? '' : 's'} broken: ` + recs.filter((r) => r.confirmed).map((r) => `${r.row.name} (${J.classLabel(C(), r.event, r.row.form)}), ${r.event.title}, ${J.formatMark(r.event.kind, r.row.best)}`).join('; ') + '.' : 'No school records broken.',
     ].join('\n');
     const dl = (act, label, sub) => `<button class="export" data-act="${act}">${icon('download')}<span><b>${label}</b><small>${sub}</small></span></button>`;
     return `${head('Results & exports', 'Final standings and every file for Excel, Google Sheets, socials and next year.', `<button class="btn danger-solid" data-act="end-event">${icon('alert')}End event</button>`)}
@@ -414,13 +441,15 @@ window.SD = window.SD || {};
   function records() {
     const broken = {};
     J.recordsBroken(C(), R()).forEach((b) => { broken[b.event.id] = b; });
+    const nb = Object.keys(broken).length;
     const evs = C().events.slice().sort((a, b) => a.sportName.localeCompare(b.sportName) || Number(a.year) - Number(b.year) || a.gender.localeCompare(b.gender)).filter((e) => !ui.recBroken || broken[e.id]);
-    return `${head('Records', "The school records are inside the iPad app, so each iPad spots a broken record the moment results are saved, with no Wi-Fi.",
-      `<div class="seg"><button class="${ui.recBroken ? '' : 'on'}" data-rec="all">All records</button><button class="${ui.recBroken ? 'on' : ''}" data-rec="broken">Broken (${Object.keys(broken).length})</button></div>`)}
-      <section class="card flush"><div class="table-wrap"><table class="data rows-click"><thead><tr><th>Event</th><th class="num">School record</th><th>Holder</th><th class="num">Set</th><th>This year</th></tr></thead><tbody>
-        ${evs.map((e) => { const b = broken[e.id]; const rec = C().records[e.id]; return `<tr data-open-ev="${esc(e.id)}" tabindex="0" class="${b ? 'gold-row' : ''}"><td><b>${esc(e.title)}</b></td><td class="num">${rec ? J.formatMark(e.kind, rec.value) : '–'}</td><td>${rec ? esc(rec.holder) : '<span class="muted">No record yet</span>'}</td><td class="num">${rec ? esc(rec.set) : ''}</td>
-          <td>${b ? `<span class="chip gold">${icon('star')}${J.formatMark(e.kind, b.row.best)} · ${esc(b.row.name)} (${esc(J.classLabel(C(), e, b.row.form))})</span>` : '<span class="muted">–</span>'}</td></tr>`; }).join('')}
-      </tbody></table></div></section>`;
+    return `${head('Records', `${Object.keys(C().records).length} school records are built into every device, so a broken record is spotted the moment results are saved, even offline. A new record only replaces the old one once someone presses <b>Confirm</b> (on the iPad, in the Sheet or here).`,
+      `<div class="seg"><button class="${ui.recBroken ? '' : 'on'}" data-rec="all">All events</button><button class="${ui.recBroken ? 'on' : ''}" data-rec="broken">Broken today (${nb})</button></div>`)}
+      <section class="card flush"><div class="table-wrap"><table class="data rows-click"><thead><tr><th>Event</th><th class="num">Record</th><th>Holder</th><th class="num">Set</th><th>Today</th></tr></thead><tbody>
+        ${evs.map((e) => { const b = broken[e.id]; const rec = C().records[e.id]; return `<tr data-open-ev="${esc(e.id)}" tabindex="0" class="${b ? (b.confirmed ? 'gold-row' : 'maybe-row') : ''}"><td><span class="ev-cell">${sportIcon(e.sportName, 'sm')}<b>${esc(e.title)}</b></span></td><td class="num">${rec ? J.formatMark(e.kind, rec.value) : '–'}</td><td>${rec ? esc(rec.holder) : '<span class="muted">No record on file</span>'}</td><td class="num">${rec ? esc(rec.set) : ''}</td>
+          <td>${b ? `<span class="chip ${b.confirmed ? 'gold' : 'warn'}">${icon('star')}${J.formatMark(e.kind, b.row.best)} · ${esc(b.row.name)} (${esc(J.classLabel(C(), e, b.row.form))}) · ${b.confirmed ? 'New record' : 'Confirm?'}</span>` : '<span class="muted">–</span>'}</td></tr>`; }).join('')}
+      </tbody></table></div></section>
+      <p class="muted sm">Confirmed new records go onto the <b>New records</b> tab of the Google Sheet (and the "Updated records list" export), ready to become next year's Records tab. To add a missing record, type it on the Sheet's Records tab and load the setup again.</p>`;
   }
 
   /* ---------- scoring ---------- */
@@ -457,20 +486,18 @@ window.SD = window.SD || {};
     return `${head('Setup', 'Stage 0: connect the Google Sheet, load the names and events, and connect each iPad.')}
       <div class="setup-grid">
         <section class="card">
-          <div class="card-h"><h3>1 · Google Sheet connection</h3>${SD.cloud.configured() ? (s.lastError ? '<span class="chip bad">Problem</span>' : '<span class="chip ok">Connected</span>') : '<span class="chip warn">Not connected</span>'}</div>
-          <p class="muted sm">Paste the web app URL (ends in <code>/exec</code>) and the access code shown by <code>setup()</code> in Apps Script.</p>
+          <div class="card-h"><h3>1 · Google Sheet and sign-in</h3>${SD.cloud.canSend() ? (s.lastError ? '<span class="chip bad">Problem</span>' : '<span class="chip ok">Connected</span>') : '<span class="chip warn">Not connected</span>'}</div>
+          <div class="conn on">${icon('shield')}<div><b>Signed in as ${esc((SD.auth.get() || {}).user || '–')}</b><span>${esc((SD.auth.get() || {}).name || '')}${SD.auth.get() ? ' · until ' + clock(SD.auth.get().expires) : ''}</span></div></div>
           <label class="field-label" for="cl-url">Web app URL</label><input id="cl-url" class="text-in" value="${esc(cs.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
-          <label class="field-label" for="cl-token">Access code</label><input id="cl-token" class="text-in" value="${esc(cs.token)}" autocomplete="off">
-          <div class="demo-row"><button class="btn primary" data-act="cl-save">Save and test</button>${SD.cloud.configured() ? '<button class="btn ghost" data-act="cl-forget">Disconnect</button>' : ''}</div>
-          ${s.lastError ? `<div class="note warn">${esc(s.lastError)}</div>` : SD.cloud.configured() ? `<p class="muted sm">Last synced ${clock(s.lastPull)}${s.queue.length ? ` · ${s.queue.length} files waiting to upload` : ''}.</p>` : ''}
+          <label class="field-label" for="cl-token">Access code <span class="muted">(optional: only for the native iPad app's setup QR)</span></label><input id="cl-token" class="text-in" type="password" value="${esc(cs.token)}" autocomplete="off">
+          <div class="demo-row"><button class="btn primary" data-act="cl-save">Save and test</button></div>
+          ${s.lastError ? `<div class="note warn">${esc(s.lastError)}</div>` : SD.cloud.canSend() ? `<p class="muted sm">Last synced ${clock(s.lastPull)}${s.queue.length ? ` · ${s.queue.length} files waiting to upload` : ''}.</p>` : ''}
+          <p class="muted sm">Logins: user IDs and passwords are in <code>private/Sports-Day-logins.md</code> on the laptop that built the site. In Apps Script: <code>showLogins</code>, <code>signOutEveryone</code>, <code>resetAllPasswords</code>.</p>
         </section>
         <section class="card">
-          <div class="card-h"><h3>2 · Connect each iPad</h3></div>
-          ${SD.cloud.configured() ? `<div class="qr-wrap"><div class="qr-box">${SD.ui.qrSvg(SD.cloud.setupText())}<div class="qr-cap">HQ setup code</div></div><div class="qr-side"><p>On each iPad: <b>Settings</b> (admin PIN) › <b>Scan the HQ setup QR code</b>, then <b>Download setup from HQ</b>.</p><p class="muted sm">This code contains the access code. Do not post it publicly.</p><button class="btn ghost sm" data-act="copy-setup">${icon('copy')}Copy setup text</button></div></div>`
-            : '<p class="muted">Connect the Google Sheet first. Without it, iPads still work: results go to HQ by QR code and CSV only.</p>'}
-          ${SD.cloud.configured() ? (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
-            ? `<div class="qr-wrap join-wrap"><div class="qr-box">${SD.ui.qrSvg(SD.cloud.joinLink())}<div class="qr-cap">Data entry (browser)</div></div><div class="qr-side"><p><b>Data entry in the browser</b> (school iPads that can't install the app): open the <b>Camera</b>, point it at this code, tap the link. Safari opens the data-entry app already connected to HQ, with the setup downloaded. It works like the iPad app.</p><p class="muted sm">Keep that Safari tab open all day: once loaded it runs on the iPad with no connection, and results are saved on the iPad${location.protocol === 'https:' ? '' : '. Do not close the tab or clear Safari data while away from this laptop'}. This code also contains the access code.</p><button class="btn ghost sm" data-act="copy-join">${icon('copy')}Copy link</button></div></div>`
-            : '<p class="muted sm">For iPads without the app: open this dashboard using this laptop\'s network address (e.g. <b>http://192.168.1.20:8080</b>, not localhost) and a "join" QR code appears here.</p>') : ''}
+          <div class="card-h"><h3>2 · Connect each device</h3></div>
+          ${!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? `<div class="qr-wrap join-wrap"><div class="qr-box">${SD.ui.qrSvg(location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html')}<div class="qr-cap">Data entry</div></div><div class="qr-side"><p><b>Teachers:</b> open the Camera, point it at this code, tap the link. Name the device, then sign in with their own user ID and password. They are checked in to their station straight away.</p><p class="muted sm">The link holds no password. Keep the Safari tab open all day: once loaded, it works with no connection.</p><button class="btn ghost sm" data-act="copy-join">${icon('copy')}Copy link</button></div></div>` : '<p class="muted sm">Open this dashboard on its https address to show the data-entry QR code.</p>'}
+          ${cs.token ? `<details class="paste"><summary>Native iPad app (TestFlight) setup code</summary><div class="qr-wrap"><div class="qr-box">${SD.ui.qrSvg(SD.cloud.setupText())}<div class="qr-cap">HQ setup code</div></div><div class="qr-side"><p>On each iPad app: <b>Settings</b> (admin PIN) › <b>Scan the HQ setup QR code</b>, then <b>Download setup from HQ</b>.</p><p class="muted sm"><b>This code contains the HQ access code.</b> Never post it or leave it on screen.</p><button class="btn ghost sm" data-act="copy-setup">${icon('copy')}Copy setup text</button></div></div></details>` : ''}
         </section>
         <section class="card span2">
           <div class="card-h"><h3>3 · Setup data (names, events, records)</h3><span class="chip">${esc(c.version)}</span></div>
@@ -614,17 +641,14 @@ window.SD = window.SD || {};
         if (act === 'sc-reset') await SD.hqdb.setScoring({ mode: sc.mode, table: J.DEFAULT_TABLE.slice() });
         if (act === 'cl-save') {
           SD.cloud.save(document.getElementById('cl-url').value, document.getElementById('cl-token').value);
-          if (!SD.cloud.configured()) { toast('Fill in both the URL and the access code.', 'bad'); return; }
+          if (!SD.cloud.configured()) { toast('Fill in the web app URL.', 'bad'); return; }
           await SD.cloud.call('hello', {}, 20000);
           toast('Connected to the Google Sheet');
-          if (await SD.cloud.stationCodeWorks() === false) {
-            modal({ tone: 'warn', icon: 'alert', title: 'The Sheet is running old code', body: '<p>Your access code works, but the live web app does not accept the data-entry website yet, so iPads using the website cannot check in or send results.</p><ol><li>Apps Script: paste the newest <b>Code.gs</b> and press <b>Save</b>.</li><li><b>Deploy › Manage deployments</b> › ✏️ › Version: <b>New version</b> › <b>Deploy</b>.</li></ol><p class="muted sm">Use Manage deployments, not New deployment: a new deployment gets a different URL.</p>', actions: [{ label: 'OK', kind: 'primary' }] });
-          }
           await SD.hqdb.pull();
         }
         if (act === 'cl-forget') { SD.cloud.save('', ''); toast('Disconnected. This computer keeps its copy of the results.'); }
         if (act === 'copy-setup') SD.ui.copyText(SD.cloud.setupText());
-        if (act === 'copy-join') SD.ui.copyText(SD.cloud.joinLink());
+        if (act === 'copy-join') SD.ui.copyText(location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html');
         if (act === 'cfg-cloud') {
           try {
             const r = await SD.cloud.call('config', {}, 60000);

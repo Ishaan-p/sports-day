@@ -34,8 +34,38 @@ window.SD = window.SD || {};
     refresh: '<path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/>',
     edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4z"/>',
     lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    left: '<path d="M15 18l-6-6 6-6"/>',
+    right: '<path d="M9 18l6-6-6-6"/>',
+    flag: '<path d="M4 22V4M4 4h13l-2 4 2 4H4"/>',
+    medal: '<circle cx="12" cy="15" r="6"/><path d="M8.5 10 6 2h4l2 5 2-5h4l-2.5 8"/><path d="M12 12.5v5"/>',
+    // Sport pictograms (drawn for this app, same line style as the rest).
+    sprint: '<circle cx="15.5" cy="3.8" r="2"/><path d="M6 22l3.5-5.5 3 2.5L13 22M9.5 16.5 12 9l4 3.5 3.5-1M12 9 8 9.5 6 13"/>',
+    distance: '<circle cx="12" cy="14" r="7.5"/><path d="M12 10v4.2l2.8 1.8M9.5 2.5h5M12 2.5v4M18.5 6.5l1.5-1.5"/>',
+    longjump: '<circle cx="7" cy="5" r="2"/><path d="M3 14l3.5-5 3 1.5 3.5-1.5M9.5 10.5 9 15l-3 2M13 9l3 3"/><path d="M2 21h8M13 21h9" /><path d="M12 18c2.5-4 6.5-5 10-3" stroke-dasharray="1.5 2.5"/>',
+    highjump: '<path d="M3 21V7M21 21V7M3 8h18"/><circle cx="12" cy="13" r="1.8"/><path d="M5.5 20c2-4 4.5-6 6.5-6s4.5 2 6.5 6" stroke-dasharray="1.5 2.5"/>',
+    javelin: '<path d="M3 21 20 4M20 4l-1 4M20 4l-4 1"/><path d="M4.5 13.5c1.5-1 3-1.3 4.5-1" stroke-dasharray="1.5 2.5"/><path d="M11 20.5c1.6-.6 3-.6 4.5 0" stroke-dasharray="1.5 2.5"/>',
+    shotput: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/>',
+    discus: '<ellipse cx="12" cy="12.5" rx="9" ry="4.5"/><ellipse cx="12" cy="12" rx="3" ry="1.5"/><path d="M3 8c2-3 5-4.5 9-4.5" stroke-dasharray="1.5 2.5"/>',
+    relay: '<path d="M6.5 17.5 17.5 6.5"/><rect x="4" y="15" width="5" height="5" rx="1" transform="rotate(-45 6.5 17.5)"/><path d="M15 3l6 6"/>',
   };
   const icon = (name, cls) => `<svg class="ic ${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  // Which pictogram a sport gets.
+  function sportKey(name) {
+    const s = String(name || '').toLowerCase();
+    if (/long|triple/.test(s)) return 'longjump';
+    if (/high|vault/.test(s)) return 'highjump';
+    if (/javelin/.test(s)) return 'javelin';
+    if (/shot/.test(s)) return 'shotput';
+    if (/discus|hammer/.test(s)) return 'discus';
+    if (/relay/.test(s)) return 'relay';
+    const m = /(\d+)\s*m/.exec(s);
+    return m && Number(m[1]) >= 600 ? 'distance' : 'sprint';
+  }
+  const sportIcon = (name, cls) => `<span class="sport-ic s-${sportKey(name)} ${cls || ''}">${icon(sportKey(name))}</span>`;
 
   /* ---------- dialogs ---------- */
   let modalClose = null;
@@ -184,5 +214,52 @@ window.SD = window.SD || {};
   const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '–');
   const list = (items) => `<ul class="msg-list">${items.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>`;
 
-  SD.ui = { esc, icon, modal, closeModal, modalOpen, toast, copyText, download, readFile, qrSvg, decodeQrFile, startCamera, houseTag, medal, clock, list };
+  /* ---------- sign-in card (data entry and HQ) ---------- */
+  // opts: { eyebrow, title, sub, hqOnly, device, onDone(auth) }
+  function loginHtml(opts) {
+    return `<form class="login-card" id="login-form" autocomplete="on" novalidate>
+      <div class="login-brand"><span class="brand-mark lg">JC</span><div><div class="eyebrow">${esc(opts.eyebrow || 'Sports Day')}</div><h1>${esc(opts.title || 'Sign in')}</h1></div></div>
+      ${opts.sub ? `<p class="muted">${opts.sub}</p>` : ''}
+      <label class="field-label" for="login-user">${icon('user')}User ID</label>
+      <input id="login-user" class="big-input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. nstewart" value="${esc(opts.user || '')}">
+      <label class="field-label" for="login-pass">${icon('key')}Password</label>
+      <div class="pass-row"><input id="login-pass" class="big-input" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false"><button type="button" class="btn ghost" data-showpass aria-label="Show password">Show</button></div>
+      <p class="login-err" id="login-err" role="alert" hidden></p>
+      <button class="btn primary big block" type="submit" id="login-go">${icon('lock')}Sign in</button>
+      <p class="muted sm login-foot">${icon('shield')} Passwords are checked by the school's Google Sheet and never stored on this device. You stay signed in for the day.</p>
+    </form>`;
+  }
+  function bindLogin(root, opts) {
+    const form = root.querySelector('#login-form');
+    if (!form) return;
+    const err = form.querySelector('#login-err');
+    form.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-showpass]')) return;
+      const p = form.querySelector('#login-pass');
+      p.type = p.type === 'password' ? 'text' : 'password';
+      e.target.closest('[data-showpass]').textContent = p.type === 'password' ? 'Show' : 'Hide';
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const user = form.querySelector('#login-user').value.trim();
+      const pass = form.querySelector('#login-pass').value;
+      const go = form.querySelector('#login-go');
+      if (!user || !pass) { err.hidden = false; err.textContent = 'Type your user ID and password.'; return; }
+      if (!navigator.onLine) { err.hidden = false; err.textContent = 'No internet. Connect to Wi-Fi to sign in (once per day). Results already saved on this device are safe.'; return; }
+      go.disabled = true; go.textContent = 'Checking…';
+      try {
+        const a = await SD.cloud.login(user, pass, opts.device || '');
+        if (opts.hqOnly && a.role !== 'hq') { SD.auth.clear(); throw new Error('That is a station login. The HQ dashboard needs an HQ login.'); }
+        opts.onDone(a);
+      } catch (ex) {
+        err.hidden = false; err.textContent = ex.message;
+        go.disabled = false; go.innerHTML = icon('lock') + 'Sign in';
+        form.querySelector('#login-pass').select();
+      }
+    });
+    const first = form.querySelector(opts.user ? '#login-pass' : '#login-user');
+    if (first) setTimeout(() => first.focus(), 30);
+  }
+
+  SD.ui = { esc, icon, sportIcon, sportKey, modal, closeModal, modalOpen, toast, copyText, download, readFile, qrSvg, decodeQrFile, startCamera, houseTag, medal, clock, list, loginHtml, bindLogin };
 })(window.SD);

@@ -1,30 +1,31 @@
-/* JC Sports Day website: Backup station. The iPad app's flow in a browser, for any device whose app fails.
-   Saves in the browser, downloads a CSV for every save, shows the same QR code, and sends to the
-   Google Sheet when online (or straight into this computer's HQ dashboard). */
+/* JC Sports Day: the data-entry app (entry.html) and HQ's backup station (index.html).
+   Sign in → checked in to your own station → pick the event with three dropdowns → fill the sheet → Save.
+   Results are saved on the device first and sent to the Google Sheet whenever there is internet. */
 window.SD = window.SD || {};
 (function (SD) {
   'use strict';
   const J = window.JCSD;
-  const { esc, icon, modal, toast, houseTag, medal, qrSvg, clock, list } = SD.ui;
+  const { esc, icon, sportIcon, modal, toast, houseTag, medal, qrSvg, clock, list } = SD.ui;
   const KEY = 'jcsd-station-v2';
   // entry.html: the data-entry app in a browser (same flow as the iPad app). index.html: HQ's backup station.
   const APP = !!window.SD_ENTRY_APP;
-  const APP_VERSION = APP ? 'web app' : 'web backup';
+  const APP_VERSION = APP ? 'web app 2' : 'web backup 2';
 
-  const fresh = () => ({ deviceName: '', deviceUid: 'web-' + Math.random().toString(36).slice(2, 10), checkIn: null, files: {}, payloads: {}, drafts: {}, current: null, autoCsv: !APP, lockedStation: null, pendingCheckout: null });
+  const fresh = () => ({ deviceName: '', deviceUid: 'web-' + Math.random().toString(36).slice(2, 10), checkIn: null, files: {}, payloads: {}, drafts: {}, current: null, autoCsv: !APP, pendingCheckout: null });
   const st = Object.assign(fresh(), SD.store.get(KEY, {}));
   let selStation = null;
   let syncing = false;
+  let formIdx = 0;
   const save = () => SD.store.set(KEY, st);
   const root = () => document.getElementById('station-app');
   const config = () => SD.cfg.get();
   const station = () => (st.checkIn ? config().stations.find((s) => s.id === st.checkIn.station) : null);
-  let sportFilter = '';
   const events = () => (station() ? J.stationEvents(config(), station().id) : []);
   const nextUp = () => events().find((e) => !st.files[e.id]) || events()[events().length - 1];
   const curEv = () => events().find((e) => e.id === st.current) || nextUp();
   const pending = () => Object.values(st.files).filter((f) => f.sync !== 'sent').sort((a, b) => a.savedAt - b.savedAt);
   const draftOf = (ev) => st.drafts[ev.id] || (st.payloads[ev.id] ? SD.entry.draftFrom(config(), ev, st.payloads[ev.id]) : SD.entry.blankDraft(config(), ev));
+  const phone = () => window.matchMedia && window.matchMedia('(max-width: 720px)').matches;
   function isDirty(ev) {
     if (!st.drafts[ev.id]) return false;
     const rs = SD.entry.rows(config(), ev, st.drafts[ev.id]);
@@ -35,95 +36,198 @@ window.SD = window.SD || {};
   }
 
   function render() {
-    if (!st.deviceName) root().innerHTML = nameHtml();
-    else if (!st.checkIn) root().innerHTML = checkInHtml();
-    else if (!station()) root().innerHTML = `<div class="checkin"><div class="checkin-card"><h1>This station is not in the current setup</h1><p class="muted">The setup changed after you checked in. Your saved results are safe.</p><button class="btn primary big" data-act="checkout">Check out</button></div></div>`;
-    else { root().innerHTML = mainHtml(); mountEntry(); }
+    const r = root();
+    if (!r) return;
+    if (!st.deviceName) r.innerHTML = nameHtml();
+    else if (APP && !st.checkIn && !SD.auth.ok()) { r.innerHTML = `<div class="checkin">${loginBox()}</div>`; bindLoginBox(r); }
+    else if (!st.checkIn) r.innerHTML = checkInHtml();
+    else if (!station()) r.innerHTML = `<div class="checkin"><div class="checkin-card"><h1>This station is not in the current setup</h1><p class="muted">The setup changed after you checked in. Your saved results are safe.</p><button class="btn primary big" data-act="checkout">Check out</button></div></div>`;
+    else { r.innerHTML = mainHtml(); mountEntry(); }
   }
 
+  /* ---------- first screens ---------- */
   function nameHtml() {
     return `<div class="checkin"><div class="checkin-card">
       <div class="brand-mark lg">JC</div>
       <div class="eyebrow">${APP ? 'Sports Day · first-time setup' : 'Backup station · first-time setup'}</div>
       <h1>Name this device</h1>
-      <p class="muted">${APP ? 'Use the name on its label, like <b>iPad-01</b>. It is saved with every result so HQ knows where it came from.' : 'Use something HQ will recognise, like <b>Laptop-Javelin</b> or <b>iPad-06 (browser)</b>. It is saved with every result. Use this page only if the iPad app is not working.'}</p>
+      <p class="muted">${APP ? 'Use the name on its label, like <b>iPad-01</b>. It is saved with every result so HQ knows where it came from.' : 'Use something HQ will recognise, like <b>Laptop-Javelin</b>. It is saved with every result.'}</p>
       <input id="st-name" class="big-input" placeholder="${APP ? 'iPad-01' : 'Laptop-Javelin'}" autocomplete="off">
       <button class="btn primary big block" data-act="name">Continue</button>
     </div></div>`;
   }
+  function loginBox() {
+    return SD.ui.loginHtml({ eyebrow: `${config().title} · ${st.deviceName}`, title: 'Sign in to your station', sub: 'Use the user ID and password HQ gave you. You are checked in to your station straight away.' })
+      + `<button class="btn ghost sm gear" data-act="settings" aria-label="Settings">${icon('gear')}Settings</button>`;
+  }
+  function bindLoginBox(r) {
+    SD.ui.bindLogin(r, { device: st.deviceName, onDone: afterLogin });
+  }
+  async function afterLogin(a) {
+    toast(`Signed in as ${a.name.split(' · ')[0]}`);
+    await refreshSetup(true);
+    if (a.role !== 'hq') {
+      const s = config().stations.find((x) => x.id === a.station);
+      if (s) { await checkIn(s); return; }
+      toast('Your station is not in the setup on this device. Choose it below or ask HQ.', 'bad');
+    }
+    render();
+  }
+  async function refreshSetup(quiet) {
+    try {
+      const r = await SD.cloud.call('config', {}, 60000);
+      SD.cfg.set(r.config, 'Downloaded from HQ');
+    } catch (e) { if (!quiet) toast('Setup not downloaded: ' + e.message, 'bad'); }
+  }
 
+  // HQ logins and the HQ backup station choose any station.
   function checkInHtml() {
     const locks = SD.hqdb.state.checkins || {};
-    const locked = st.lockedStation && config().stations.find((x) => x.id === st.lockedStation);
-    const choices = locked ? [locked] : config().stations;
+    const a = SD.auth.get();
+    const choices = a && a.role !== 'hq' ? config().stations.filter((s) => s.id === a.station) : config().stations;
     return `<div class="checkin"><div class="checkin-card">
       ${APP ? `<button class="btn ghost sm gear" data-act="settings" aria-label="Settings">${icon('gear')}Settings</button>` : ''}
       <div class="brand-mark lg">JC</div>
       <div class="eyebrow">${esc(config().title)} · ${APP ? 'Check in' : 'Backup station check-in'}</div>
-      <h1>Who is running this station?</h1>
-      <p class="muted">This device is <b>${esc(st.deviceName)}</b>. A station can only be open on one device at a time${SD.cloud.configured() ? ', checked with the Google Sheet' : ''}.</p>
-      <label class="field-label" for="st-station">Your name</label>
+      <h1>Which station?</h1>
+      <p class="muted">This device is <b>${esc(st.deviceName)}</b>${a ? `, signed in as <b>${esc(a.name)}</b>` : ''}. A station can only be open on one device at a time.</p>
+      <label class="field-label" for="st-station">Station</label>
       <select id="st-station" class="big-select">
-        <option value="">Choose your name</option>
-        ${choices.map((s) => `<option value="${esc(s.id)}" ${selStation === s.id ? 'selected' : ''}>${esc(s.teacher)} · ${esc(s.name)}${locks[s.id] ? ` (in use on ${esc(locks[s.id].device)})` : ''}</option>`).join('')}
+        <option value="">Choose the station</option>
+        ${choices.map((s) => `<option value="${esc(s.id)}" ${selStation === s.id ? 'selected' : ''}>${esc(s.name)} · ${esc(s.teacher)}${locks[s.id] ? ` (in use on ${esc(locks[s.id].device)})` : ''}</option>`).join('')}
       </select>
       <button class="btn primary big block" data-act="checkin" ${selStation ? '' : 'disabled'}>Check in</button>
-      <p class="muted sm">${SD.cloud.configured() ? icon('cloud') + ' Connected to the Google Sheet.' : icon('wifiOff') + ' Not connected to the Google Sheet. Results still save here and can be sent by QR code or CSV.'} · ${config().stations.length} stations · ${config().events.length} events${locked ? ` · <b>Locked to ${esc(locked.name)}</b>` : ''}</p>
+      ${APP ? `<button class="btn ghost block" data-act="signout">${icon('logout')}Sign out</button>` : ''}
+      <p class="muted sm">${SD.cloud.canSend() ? icon('cloud') + ' Connected to the Google Sheet.' : icon('wifiOff') + ' Not connected. Results still save here and can be sent by QR code or CSV.'} · ${config().stations.length} stations · ${config().events.length} events</p>
     </div></div>`;
+  }
+
+  async function checkIn(s) {
+    let confirmed = false;
+    let note = '';
+    if (SD.cloud.canSend()) {
+      try {
+        if (st.pendingCheckout) await sendCheckout();
+        await SD.cloud.call('checkin', { station: s.id, teacher: s.teacher, device: st.deviceName, deviceUid: st.deviceUid, configVersion: config().version, appVersion: APP_VERSION }, 15000);
+        confirmed = true;
+      } catch (err) {
+        if (err.info && err.info.held) { modal({ tone: 'warn', icon: 'lock', title: 'Station already in use', body: `<p>${esc(err.message)}</p><p class="muted sm">If that iPad is broken, ask HQ to release the station (HQ › Setup › Check-in locks).</p>`, actions: [{ label: 'OK', kind: 'primary' }] }); render(); return; }
+        if (err.auth) { toast(err.message, 'bad'); render(); return; }
+        note = 'Not confirmed with HQ (' + err.message + '). Radio HQ to say you are checked in.';
+      }
+    } else note = 'Not connected to the Google Sheet, so the check-in could not be confirmed. Radio HQ.';
+    st.checkIn = { station: s.id, teacher: s.teacher, at: Date.now(), confirmed, note };
+    st.current = null;
+    selStation = null;
+    formIdx = 0;
+    save(); render();
+    if (confirmed) sync(true);
+  }
+
+  /* ---------- the event picker (three dropdowns, like the top of the paper sheet) ---------- */
+  function evMark(e) {
+    const f = st.files[e.id];
+    return isDirty(e) ? ' ✎' : f && f.sync === 'sent' ? ' ✓' : f ? ' •' : '';
+  }
+  function pickerHtml(ev) {
+    const evs = events();
+    const sports = [...new Set(evs.map((e) => e.sportName))];
+    const count = (fn) => { const l = evs.filter(fn); return `${l.filter((e) => st.files[e.id]).length}/${l.length}`; };
+    const years = config().years.filter((y) => evs.some((e) => e.sportName === ev.sportName && e.year === y.id));
+    const gens = J.GENDERS.filter((g) => evs.some((e) => e.sportName === ev.sportName && e.year === ev.year && e.gender === g.id));
+    const find = (y, g) => evs.find((e) => e.sportName === ev.sportName && e.year === y && e.gender === g);
+    const i = evs.indexOf(ev);
+    const done = evs.filter((e) => st.files[e.id]).length;
+    return `<div class="st-picker">
+      ${sportIcon(ev.sportName, 'pick-ic')}
+      <label class="pick"><span>Sport</span><select id="pk-sport" ${sports.length < 2 ? 'disabled' : ''}>${sports.map((n) => `<option value="${esc(n)}" ${n === ev.sportName ? 'selected' : ''}>${esc(n)}${sports.length > 1 ? ` (${count((e) => e.sportName === n)})` : ''}</option>`).join('')}</select></label>
+      <label class="pick"><span>Year</span><select id="pk-year">${years.map((y) => `<option value="${esc(y.id)}" ${y.id === ev.year ? 'selected' : ''}>${esc(y.label)}${gens.length ? ` (${count((e) => e.sportName === ev.sportName && e.year === y.id)})` : ''}</option>`).join('')}</select></label>
+      <label class="pick"><span>Category</span><select id="pk-gender">${gens.map((g) => { const e = find(ev.year, g.id); return `<option value="${g.id}" ${g.id === ev.gender ? 'selected' : ''}>${esc(g.label)}${e ? evMark(e) : ''}</option>`; }).join('')}</select></label>
+      <div class="pick-nav">
+        <button class="btn ghost sq" data-act="prev-ev" ${i <= 0 ? 'disabled' : ''} aria-label="Previous event">${icon('left')}</button>
+        <button class="btn ghost" data-act="evlist" aria-label="All events">${icon('list')}<span>${done}/${evs.length}</span></button>
+        <button class="btn ghost sq" data-act="next-ev" ${i >= evs.length - 1 ? 'disabled' : ''} aria-label="Next event">${icon('right')}</button>
+      </div>
+    </div>`;
+  }
+  function pickFrom(sport, year, gender) {
+    const evs = events();
+    const score = (e) => (e.sportName === sport ? 4 : 0) + (e.year === year ? 2 : 0) + (e.gender === gender ? 1 : 0);
+    const best = evs.filter((e) => e.sportName === sport).sort((a, b) => score(b) - score(a))[0];
+    if (best) selectEvent(best.id);
+  }
+  function selectEvent(id) { st.current = id; formIdx = 0; save(); render(); }
+  function openEventList() {
+    const evs = events();
+    const sports = [...new Set(evs.map((e) => e.sportName))];
+    modal({
+      icon: 'list', eyebrow: station().name, title: 'Events at this station', wide: true,
+      body: sports.map((n) => `<h4 class="sub-h ev-group">${sportIcon(n)}${esc(n)}</h4><div class="ev-grid">${evs.filter((e) => e.sportName === n).map((e) => `<button class="ev-tile ${e.id === curEv().id ? 'on' : ''}" data-pick="${esc(e.id)}"><b>${esc(J.yearOf(config(), e.year).label)} · ${esc((J.GENDERS.find((g) => g.id === e.gender) || {}).label || '')}</b>${chip(e) || '<span class="chip">Not saved</span>'}</button>`).join('')}</div>`).join(''),
+      actions: [{ label: 'Close', kind: 'primary' }],
+      onOpen: (m) => m.addEventListener('click', (e) => { const b = e.target.closest('[data-pick]'); if (b) { SD.ui.closeModal(); selectEvent(b.dataset.pick); } }),
+    });
   }
 
   function chip(ev) {
     const f = st.files[ev.id];
     if (isDirty(ev)) return '<span class="chip warn">Unsaved</span>';
-    if (f && f.sync === 'sent') return `<span class="chip ok">Sent${f.version > 1 ? ' · v' + f.version : ''}</span>`;
+    if (f && f.sync === 'sent') return `<span class="chip ok">${icon('check')}Sent${f.version > 1 ? ' · v' + f.version : ''}</span>`;
     if (f) return `<span class="chip info">Saved here${f.version > 1 ? ' · v' + f.version : ''}</span>`;
     if (ev.id === (nextUp() || {}).id) return '<span class="chip gold">Up next</span>';
     return '';
   }
 
+  /* ---------- main screen ---------- */
+  function recordLine(ev) {
+    const rec = config().records[ev.id];
+    const p = st.payloads[ev.id];
+    const mine = p ? J.recordCheck(ev.kind, J.rank(ev.kind, p.rows), rec) : null;
+    if (mine && J.recordConfirmed(p, mine)) return `<div class="rec-line new">${icon('trophy')}New school record <b>${J.formatMark(ev.kind, mine.row.best)}</b> · ${esc(mine.row.name)} <span class="muted">(was ${J.formatMark(ev.kind, rec.value)})</span></div>`;
+    if (rec) return `<div class="rec-line">${icon('trophy')}School record <b>${J.formatMark(ev.kind, rec.value)}</b> · ${esc(rec.holder)}${rec.set ? ' (' + esc(rec.set) + ')' : ''}</div>`;
+    return `<div class="rec-line none">${icon('trophy')}No school record on file</div>`;
+  }
+  function banners() {
+    const n = pending().length;
+    const a = SD.auth.get();
+    let out = '';
+    if (APP && !a && n) out += `<div class="st-note bad">${icon('lock')}<span><b>Signed out.</b> ${n} saved result${n === 1 ? ' is' : 's are'} waiting on this device. Sign in to send ${n === 1 ? 'it' : 'them'}.</span><button class="btn primary sm" data-act="relogin">Sign in</button></div>`;
+    else if (st.lastError && SD.cloud.canSend()) out += `<div class="st-note bad">${icon('alert')}<span><b>Not reaching HQ:</b> ${esc(st.lastError)} Results are safe on this ${APP ? 'device' : 'browser'} and send by themselves once it works.</span><button class="btn ghost sm" data-act="retry">Try now</button></div>`;
+    if (st.checkIn.note && !st.checkIn.confirmed) out += `<div class="st-note">${icon('radio')}<span>${esc(st.checkIn.note)}${st.lastError ? '' : ' Retrying by itself.'}</span></div>`;
+    return out;
+  }
   function mainHtml() {
     const s = station();
     const ev = curEv();
     const n = pending().length;
+    const a = SD.auth.get();
     return `<header class="st-head">
         <div class="st-brand"><span class="brand-mark">JC</span><div><div class="st-title">${esc(s.name)}</div><div class="st-sub">${esc(s.teacher)} · ${esc(st.deviceName)}${APP ? '' : ' · backup station'}</div></div></div>
         <div class="st-head-actions">
-          <button class="net-chip ${n ? 'off' : 'on'}" data-act="outbox">${icon(navigator.onLine ? 'wifi' : 'wifiOff')}<span>${n ? n + ' waiting' : Object.keys(st.files).length ? 'All sent' : 'Nothing to send'}</span></button>
-          ${APP ? `<button class="btn on-dark" data-act="settings" aria-label="Settings">${icon('gear')}<span>Settings</span></button>` : ''}
-          <button class="btn on-dark" data-act="checkout">${icon('logout')}<span>Check out</span></button>
+          <button class="net-chip ${n ? 'off' : 'on'}" data-act="outbox" aria-label="Saved results">${icon(navigator.onLine && (SD.cloud.canSend() || !APP) ? 'wifi' : 'wifiOff')}<span>${n ? n + ' waiting' : Object.keys(st.files).length ? 'All sent' : 'Nothing to send'}</span></button>
+          ${APP ? `<button class="btn on-dark sq" data-act="settings" aria-label="Settings" title="Settings">${icon('gear')}</button>` : ''}
+          <button class="btn on-dark" data-act="checkout" title="${a ? 'Signed in as ' + esc(a.user) : ''}">${icon('logout')}<span>${APP ? 'Sign out' : 'Check out'}</span></button>
         </div>
       </header>
-      ${st.lastError && SD.cloud.configured() ? `<div class="st-note bad">${icon('alert')}<span><b>Not reaching HQ:</b> ${esc(st.lastError)} Results are safe on this ${APP ? 'device' : 'browser'} and send by themselves once it works.</span><button class="btn ghost sm" data-act="retry">Try now</button></div>` : ''}
-      ${st.checkIn.note && !st.checkIn.confirmed ? `<div class="st-note">${icon('radio')} ${esc(st.checkIn.note)}${st.lastError ? '' : ' Retrying by itself.'}</div>` : ''}
-      <div class="st-body">
-        <nav class="st-rail" aria-label="Station events">
-          <div class="rail-h">${esc(s.where)} · ${events().length} events</div>
-          ${events().length > 16 ? `<select id="st-sport" class="rail-filter" aria-label="Show sport"><option value="">All sports</option>${[...new Set(events().map((e) => e.sportName))].map((n) => `<option ${n === sportFilter ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
-          <ol class="ev-list">${events().filter((e) => !sportFilter || events().length <= 16 || e.sportName === sportFilter || e.id === ev.id).map((e) => `<li><button class="ev-item ${e.id === ev.id ? 'is-active' : ''}" data-ev="${esc(e.id)}"><span class="ev-time">${esc(e.time || '--:--')}</span><span class="ev-name">${esc(e.title)}</span><span class="ev-chip">${chip(e)}</span></button></li>`).join('')}</ol>
-        </nav>
-        <section class="st-entry" aria-label="Results entry">
-          <div class="entry-head">
-            <div>
-              <div class="eyebrow">${esc(ev.time || '')} · ${esc(s.where)}</div>
-              <h2>${esc(ev.title)}</h2>
-              ${config().records[ev.id] ? `<div class="rec-line">${icon('trophy')}School record <b>${J.formatMark(ev.kind, config().records[ev.id].value)}</b> · ${esc(config().records[ev.id].holder)} ${config().records[ev.id].set ? '(' + esc(config().records[ev.id].set) + ')' : ''}</div>` : ''}
-            </div>
-            <div class="file-state">${fileState(ev)}</div>
-          </div>
-          <p class="hint">${ev.kind === 'field' ? 'Type metres, like 4.05. Tap X for a foul. The best attempt counts.' : 'Type times like 15.01 or 3:07.32. Leave it blank if they did not finish.'}</p>
-          <div id="st-entry-box">${SD.entry.render(config(), ev, draftOf(ev), 'st')}</div>
-          <div class="entry-foot">
-            <div class="foot-info" id="st-foot"></div>
-            <div class="foot-actions"><button class="btn ghost" data-act="discard" id="st-discard" hidden>Undo changes</button><button class="btn primary big" data-act="save" id="st-save">Save results</button></div>
-          </div>
-        </section>
-      </div>`;
+      ${banners()}
+      ${pickerHtml(ev)}
+      <section class="st-entry" aria-label="Results entry">
+        <div class="sheet-head">
+          <div class="sh-main"><div class="eyebrow">${esc(s.where || '')}${ev.time ? ' · ' + esc(ev.time) : ''} · ${ev.kind === 'field' ? `Best of ${ev.attempts} · metres · X = foul` : 'Times like 13.20 or 4:26.00'}</div>
+            <h2>${esc(ev.title)}</h2>${recordLine(ev)}</div>
+          <div class="file-state">${fileState(ev)}</div>
+        </div>
+        <div id="st-entry-box">${SD.entry.render(config(), ev, draftOf(ev), 'st', { cards: phone(), form: formIdx })}</div>
+      </section>
+      <footer class="entry-foot">
+        <div class="foot-info" id="st-foot"></div>
+        <div class="foot-actions"><button class="btn ghost" data-act="discard" id="st-discard" hidden>Undo</button><button class="btn primary big" data-act="save" id="st-save">${icon('check')}Save results</button></div>
+      </footer>`;
   }
 
   function fileState(ev) {
     const f = st.files[ev.id];
     if (!f) return '<span class="chip">Not saved yet</span>';
-    return `<div class="fs-line">Saved v${f.version} at ${clock(f.savedAt)}</div>${f.sync === 'sent' ? `<span class="chip ok">${icon('check')}Sent ${clock(f.sentAt)}</span>` : `<span class="chip info">Saved on this ${APP ? 'device' : 'browser'}</span>`}`;
+    return `<div class="fs-line">Saved v${f.version} at ${clock(f.savedAt)}</div>${f.sync === 'sent' ? `<span class="chip ok">${icon('check')}At HQ ${clock(f.sentAt)}</span>` : `<span class="chip info">On this ${APP ? 'device' : 'browser'}</span>`}`;
   }
 
   function mountEntry() {
@@ -133,37 +237,68 @@ window.SD = window.SD || {};
       const r = SD.entry.patch(box, config(), ev, draftOf(ev));
       const dirty = isDirty(ev);
       const f = st.files[ev.id];
-      document.getElementById('st-foot').innerHTML = `<b>${r.ranked.entrants}</b> ${SD.entry.open(config()) ? (r.ranked.entrants === 1 ? 'result' : 'results') : `of ${config().forms.length} forms have a result`}${r.record ? ` · <span class="rec-flag">${icon('star')}New record on screen</span>` : ''}${dirty ? ' · <span class="unsaved">Unsaved changes</span>' : ''}`;
+      document.getElementById('st-foot').innerHTML = `<b>${r.ranked.entrants}</b> ${SD.entry.open(config()) ? (r.ranked.entrants === 1 ? 'result' : 'results') : `of ${config().forms.length} forms`}${r.record ? ` · <span class="rec-flag">${icon('star')}Record?</span>` : ''}${dirty ? ' · <span class="unsaved">Unsaved</span>' : ''}`;
       const btn = document.getElementById('st-save');
       btn.disabled = !!f && !dirty;
-      btn.textContent = f ? (dirty ? `Save changes as v${f.version + 1}` : `Saved as v${f.version}`) : 'Save results';
+      btn.innerHTML = icon('check') + (f ? (dirty ? `Save v${f.version + 1}` : `Saved v${f.version}`) : 'Save results');
       document.getElementById('st-discard').hidden = !(dirty && f);
-      const c = root().querySelector(`[data-ev="${ev.id}"] .ev-chip`);
-      if (c) c.innerHTML = chip(ev);
     };
-    SD.entry.bind(box, { config: config(), event: ev, getDraft: () => draftOf(ev), setDraft: (d) => { st.drafts[ev.id] = d; save(); }, onChange: refresh });
+    const showForm = (i, focus) => {
+      formIdx = Math.max(0, Math.min(config().forms.length - 1, i));
+      box.innerHTML = SD.entry.render(config(), ev, draftOf(ev), 'st', { cards: true, form: formIdx });
+      refresh();
+      if (focus) { const inp = box.querySelector('.form-card input[data-f=m]:not([disabled]), .form-card select'); if (inp) inp.focus(); }
+    };
+    SD.entry.bind(box, {
+      config: config(), event: ev, getDraft: () => draftOf(ev), setDraft: (d) => { st.drafts[ev.id] = d; save(); }, onChange: refresh,
+      onGoForm: (i) => showForm(i, false),
+      onLastEnter: () => { if (box.querySelector('.form-card') && formIdx < config().forms.length - 1) showForm(formIdx + 1, true); else document.getElementById('st-save').focus(); },
+    });
     refresh();
   }
 
-  /* ---------- saving ---------- */
+  /* ---------- saving: checks → new-record confirmation → save ---------- */
   function onSave() {
     const ev = curEv();
     const rows = SD.entry.rows(config(), ev, draftOf(ev));
     const v = J.validate(ev.kind, rows, config().records[ev.id], SD.entry.labelFor(config(), ev));
     if (v.errors.length) { modal({ tone: 'bad', icon: 'alert', eyebrow: 'Not saved', title: 'Fix these before saving', body: list(v.errors), actions: [{ label: 'Go back and fix', kind: 'primary' }] }); return; }
     const f = st.files[ev.id];
+    const warnFlags = v.warnings.map((w) => 'Saved despite warning: ' + w);
     if (v.warnings.length || f) {
       modal({
         tone: 'warn', icon: 'alert', eyebrow: 'Not saved yet', title: v.warnings.length ? 'Check these results' : 'Replace the saved results?',
-        body: (f ? `<div class="note warn">This replaces version ${f.version} with version ${f.version + 1}. HQ keeps both, but changing results after an event is not recommended. Tell HQ by radio.</div>` : '') + (v.warnings.length ? '<p>These look unusual. Check them with the officials, then save.</p>' + list(v.warnings) : ''),
-        actions: [{ label: 'Go back and check' }, { label: f ? `Save version ${f.version + 1}` : 'Save anyway', kind: 'primary', onClick: () => { doSave(ev, rows, v.warnings.map((w) => 'Saved despite warning: ' + w)); return true; } }],
+        body: (f ? `<div class="note warn">This replaces version ${f.version} with version ${f.version + 1}. HQ keeps both. Tell HQ by radio.</div>` : '') + (v.warnings.length ? '<p>These look unusual. Check them with the officials, then save.</p>' + list(v.warnings) : ''),
+        actions: [{ label: 'Go back and check' }, { label: f ? `Save version ${f.version + 1}` : 'Save anyway', kind: 'primary', onClick: () => { setTimeout(() => askRecord(ev, rows, warnFlags), 0); } }],
       });
       return;
     }
-    doSave(ev, rows, []);
+    askRecord(ev, rows, []);
+  }
+  // A mark that beats the school record must be confirmed by the teacher before it can replace the record.
+  function askRecord(ev, rows, flags) {
+    const rec = config().records[ev.id];
+    const rc = J.recordCheck(ev.kind, J.rank(ev.kind, rows), rec);
+    if (!rc) { doSave(ev, rows, flags); return; }
+    modal({
+      tone: 'gold', icon: 'trophy', eyebrow: 'Check before saving', title: 'New school record?', sticky: true,
+      body: `<div class="rec-compare">
+          <div class="rc-new"><span class="eyebrow">Today</span><b>${J.formatMark(ev.kind, rc.row.best)}</b><span>${esc(rc.row.name || '–')} · ${esc(J.classLabel(config(), ev, rc.row.form))}</span></div>
+          <div class="rc-vs">beats</div>
+          <div class="rc-old"><span class="eyebrow">School record</span><b>${J.formatMark(ev.kind, rec.value)}</b><span>${esc(rec.holder)}${rec.set ? ' · ' + esc(rec.set) : ''}</span></div>
+        </div>
+        <p>Check the ${ev.kind === 'field' ? 'measurement' : 'time'} with the official now. <b>Only confirm if it is definitely right</b>: a confirmed mark becomes the new school record. If you are not sure, save without confirming and HQ will check it.</p>`,
+      actions: [
+        { label: 'Go back and check' },
+        // doSave opens the "Saved" dialog, which replaces this one; return true so it is not closed straight after.
+        { label: 'Save, HQ will check', onClick: () => { doSave(ev, rows, flags); return true; } },
+        { label: 'Confirm new record', kind: 'primary', icon: 'trophy', onClick: () => { doSave(ev, rows, flags.concat([J.recordFlag(ev.kind, rc.row)])); return true; } },
+      ],
+    });
   }
 
   function doSave(ev, rows, flags) {
+    SD.ui.closeModal();
     const prev = st.files[ev.id];
     const p = J.makePayload({ eventId: ev.id, version: prev ? prev.version + 1 : 1, device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn.teacher, station: st.checkIn.station, savedAt: Date.now(), configVersion: config().version, appVersion: APP_VERSION, flags }, rows);
     const before = JSON.stringify(st);
@@ -181,23 +316,25 @@ window.SD = window.SD || {};
     const rc = J.recordCheck(ev.kind, rk, config().records[ev.id]);
     render();
     showSaved(ev, p, rk, rc);
-    if (rc) toast('New school record. Radio HQ now.', 'gold');
+    if (rc && J.recordConfirmed(p, rc)) toast('New school record confirmed. Radio HQ now.', 'gold');
     sync(true);
   }
 
   function showSaved(ev, p, rk, rc) {
     const evs = events();
     const next = evs[evs.findIndex((e) => e.id === ev.id) + 1];
+    const confirmed = rc && J.recordConfirmed(p, rc);
     modal({
       tone: 'ok', icon: 'check', eyebrow: 'Saved', title: 'Results saved',
-      body: `${rc ? `<div class="record-banner">${icon('star')}<div><div class="rb-k">New school record</div><div class="rb-main">${esc(rc.row.name)} · ${esc(J.classLabel(config(), ev, rc.row.form))} · ${J.formatMark(ev.kind, rc.row.best)}</div><div class="rb-sub">Beats ${J.formatMark(ev.kind, rc.old.value)} set by ${esc(rc.old.holder)}. Radio HQ now so it can be announced.</div></div></div>` : ''}
-        <div class="saved-file">${icon('file')}<div><b>${esc(ev.file)}_v${p.version}.csv</b><span>${rk.entrants} results · saved ${clock(p.savedAt)} · kept on this ${APP ? "device" : "browser"}${st.autoCsv ? ' and downloaded as a CSV' : ''}</span></div></div>
+      body: `${rc ? `<div class="record-banner ${confirmed ? '' : 'maybe'}">${icon('star')}<div><div class="rb-k">${confirmed ? 'New school record (confirmed)' : 'Possible record: HQ will check it'}</div><div class="rb-main">${esc(rc.row.name)} · ${esc(J.classLabel(config(), ev, rc.row.form))} · ${J.formatMark(ev.kind, rc.row.best)}</div><div class="rb-sub">Old record ${J.formatMark(ev.kind, rc.old.value)}, ${esc(rc.old.holder)}. Radio HQ now.</div></div></div>` : ''}
         <ol class="podium">${rk.podium.slice(0, 3).map((r) => `<li>${medal(r.place)}<span class="pn">${esc(r.name)}</span>${houseTag(J.classLabel(config(), ev, r.form), r.form)}<b>${J.formatMark(ev.kind, r.best)}</b></li>`).join('')}</ol>
-        <div class="radio-line">${icon('radio')}<div><b>Radio HQ:</b> “${esc(ev.title)} saved${rc ? ', with a new school record' : ''}.” Then wait for the green light.</div></div>`,
+        <div class="saved-file">${icon('file')}<div><b>${esc(ev.title)} · v${p.version}</b><span>${rk.entrants} results · saved ${clock(p.savedAt)} on this ${APP ? 'device' : 'browser'}${st.autoCsv ? ' and downloaded as a CSV' : ''} · sends to HQ by itself</span></div></div>`,
       actions: [
         { label: 'QR for runner', icon: 'qr', onClick: () => { showQR(p); return true; } },
-        next ? { label: 'Next: ' + next.title, kind: 'primary', icon: 'arrow', onClick: () => { st.current = next.id; save(); render(); } } : { label: 'Done', kind: 'primary' },
+        next ? { label: 'Next: ' + next.title, kind: 'primary', icon: 'arrow', onClick: () => { selectEvent(next.id); } } : { label: 'Done', kind: 'primary' },
       ],
+      // Sending may have finished while this was open: redraw so the Wi-Fi chip is up to date.
+      onClose: () => setTimeout(() => { if (st.checkIn && !busy()) render(); }, 0),
     });
   }
 
@@ -224,19 +361,17 @@ window.SD = window.SD || {};
   }
 
   /* ---------- sending ---------- */
-  // A check-out made with no connection is reported to HQ at the next contact (as the app does).
   async function sendCheckout() {
     const pc = st.pendingCheckout;
-    if (!pc || !SD.cloud.configured()) return;
+    if (!pc || !SD.cloud.canSend()) return;
     try {
       await SD.cloud.call('checkout', { station: pc.station, teacher: pc.teacher, deviceUid: st.deviceUid, device: st.deviceName, pending: pending().length, configVersion: config().version, appVersion: APP_VERSION }, 15000);
       if (st.pendingCheckout === pc) { st.pendingCheckout = null; save(); }
     } catch (e) { /* tried again at the next sync */ }
   }
   // While someone is typing or a dialog is open, background syncing must not redraw the screen.
-  const busy = () => SD.ui.modalOpen() || (!!document.activeElement && root().contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
+  const busy = () => SD.ui.modalOpen() || (!!document.activeElement && !!root() && root().contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
   let lastBeat = 0;
-  // A check-in made while HQ could not be reached is confirmed as soon as it can (as the app does).
   async function confirmCheckin() {
     const ci = st.checkIn;
     try {
@@ -250,7 +385,11 @@ window.SD = window.SD || {};
   // One pass: report a pending check-out, confirm the check-in, send waiting files, say "still here".
   async function sync(quiet) {
     if (syncing) return;
-    if (!SD.cloud.configured()) { if (!quiet) toast('Not connected to the Google Sheet. Settings › Connection to HQ, or use the QR code.', 'bad'); return; }
+    if (!SD.cloud.canSend()) {
+      if (!quiet) toast(APP ? 'Signed out: sign in to send. Results are safe on this device.' : 'Not connected to the Google Sheet. Use the QR code or CSV.', 'bad');
+      if (st.checkIn && !busy()) render();
+      return;
+    }
     syncing = true;
     try {
       if (st.pendingCheckout) await sendCheckout();
@@ -269,7 +408,7 @@ window.SD = window.SD || {};
       }
       st.lastError = '';
     } catch (e) {
-      st.lastError = e.message;
+      st.lastError = e.auth ? '' : e.message;
       st.lastErrorAt = Date.now();
       if (!quiet) toast(e.message, 'bad');
     } finally {
@@ -287,11 +426,18 @@ window.SD = window.SD || {};
     render();
     toast(`Added ${files.length} file${files.length === 1 ? '' : 's'} to this computer's HQ dashboard`);
   }
+  function relogin() {
+    const a = SD.auth.get();
+    modal({
+      icon: 'lock', title: 'Sign in to send results', body: SD.ui.loginHtml({ eyebrow: st.deviceName, title: 'Sign in', user: a ? a.user : (st.lastUser || '') }),
+      onOpen: (m) => SD.ui.bindLogin(m, { device: st.deviceName, onDone: (x) => { st.lastUser = x.user; save(); SD.ui.closeModal(); toast('Signed in'); sync(false); } }),
+    });
+  }
 
   function outboxInner() {
     const files = Object.values(st.files).sort((a, b) => b.savedAt - a.savedAt);
-    return `<div class="conn ${SD.cloud.configured() && navigator.onLine ? 'on' : 'off'}">${icon(SD.cloud.configured() ? 'cloud' : 'wifiOff')}<div><b>${SD.cloud.configured() ? 'Connected to the Google Sheet' : 'Not connected to the Google Sheet'}</b><span>${SD.cloud.configured() ? 'Waiting files send when you save or press Send.' : 'Send by QR code or CSV, or add them to this computer\'s HQ dashboard if HQ uses this computer.'}</span></div></div>
-      ${files.length ? `<ul class="file-list">${files.map((f) => { const ev = J.eventOf(config(), f.eventId); return `<li><div class="fl-main"><b>${esc(ev ? ev.file : f.eventId)}_v${f.version}.csv</b><span>saved ${clock(f.savedAt)}</span></div>${f.sync === 'sent' ? `<span class="chip ok">Sent ${clock(f.sentAt)}</span>` : '<span class="chip warn">Waiting</span>'}<div class="fl-act"><button class="btn ghost sm" data-qr="${esc(f.eventId)}">${icon('qr')}QR</button><button class="btn ghost sm" data-csv="${esc(f.eventId)}">${icon('download')}CSV</button></div></li>`; }).join('')}</ul>` : '<p class="empty">Nothing saved yet.</p>'}
+    return `<div class="conn ${SD.cloud.canSend() && navigator.onLine ? 'on' : 'off'}">${icon(SD.cloud.canSend() ? 'cloud' : 'wifiOff')}<div><b>${SD.cloud.canSend() ? 'Connected to the Google Sheet' : APP ? 'Signed out' : 'Not connected to the Google Sheet'}</b><span>${SD.cloud.canSend() ? 'Waiting files send by themselves whenever there is internet.' : 'Results stay here. Sign in to send them, or show HQ the QR codes.'}</span></div></div>
+      ${files.length ? `<ul class="file-list">${files.map((f) => { const ev = J.eventOf(config(), f.eventId); return `<li><div class="fl-main"><b>${esc(ev ? ev.title : f.eventId)} · v${f.version}</b><span>saved ${clock(f.savedAt)}</span></div>${f.sync === 'sent' ? `<span class="chip ok">At HQ ${clock(f.sentAt)}</span>` : '<span class="chip warn">Waiting</span>'}<div class="fl-act"><button class="btn ghost sm" data-qr="${esc(f.eventId)}">${icon('qr')}QR</button><button class="btn ghost sm" data-csv="${esc(f.eventId)}">${icon('download')}CSV</button></div></li>`; }).join('')}</ul>` : '<p class="empty">Nothing saved yet.</p>'}
       <label class="check"><input type="checkbox" id="st-autocsv" ${st.autoCsv ? 'checked' : ''}> Download a CSV file every time I save</label>`;
   }
   function refreshOutbox() { const b = document.getElementById('st-outbox'); if (b) b.innerHTML = outboxInner(); }
@@ -300,7 +446,7 @@ window.SD = window.SD || {};
       icon: 'inbox', eyebrow: st.deviceName, title: 'Saved results', wide: true,
       body: `<div id="st-outbox">${outboxInner()}</div>`,
       actions: [
-        ...(SD.cloud.configured() || APP ? [] : [{ label: "Add to this computer's HQ dashboard", onClick: () => { sendToLocalHQ(); refreshOutbox(); return true; } }]),
+        ...(SD.cloud.canSend() || APP ? [] : [{ label: "Add to this computer's HQ dashboard", onClick: () => { sendToLocalHQ(); refreshOutbox(); return true; } }]),
         { label: 'Send waiting files now', kind: 'primary', icon: 'refresh', onClick: () => { sync(false); return true; } },
       ],
       onOpen: (m) => {
@@ -315,7 +461,7 @@ window.SD = window.SD || {};
     });
   }
 
-  /* ---------- settings (entry app): the same options as the iPad app's Settings ---------- */
+  /* ---------- settings (entry app) ---------- */
   function askPin() {
     modal({
       icon: 'lock', eyebrow: st.deviceName, title: 'Admin PIN',
@@ -331,22 +477,21 @@ window.SD = window.SD || {};
   function settingsInner() {
     const c = config();
     const n = pending().length;
+    const a = SD.auth.get();
     return `<section class="set-sec"><h4>This device</h4>
         <div class="set-row"><input id="set-name" class="big-input" value="${esc(st.deviceName)}" autocomplete="off"><button class="btn ghost" data-set="name">Rename</button></div></section>
-      <section class="set-sec"><h4>Connection to HQ</h4>
-        <div class="conn ${SD.cloud.configured() && navigator.onLine ? 'on' : 'off'}">${icon(SD.cloud.configured() ? 'cloud' : 'wifiOff')}<div><b>${SD.cloud.configured() ? 'Connected to the Google Sheet' : 'Not connected'}</b><span>${SD.cloud.configured() ? 'Results send by themselves whenever there is internet.' : 'Scan HQ\'s "iPads without the app" code with the Camera, or paste the setup text below.'}</span></div></div>
-        <textarea id="set-join" rows="2" placeholder="Paste the setup text from HQ (Setup › Copy setup text) or the join link"></textarea>
-        <div class="set-row"><button class="btn ghost" data-set="join">Connect</button>${SD.cloud.configured() ? '<button class="btn ghost" data-set="disconnect">Disconnect</button>' : ''}</div></section>
+      <section class="set-sec"><h4>Sign-in and connection</h4>
+        <div class="conn ${SD.cloud.canSend() && navigator.onLine ? 'on' : 'off'}">${icon(a ? 'shield' : 'lock')}<div><b>${a ? 'Signed in as ' + esc(a.user) : 'Not signed in'}</b><span>${a ? esc(a.name) + ' · until ' + clock(a.expires) : 'Sign in from the first screen.'}</span></div></div>
+        <textarea id="set-join" rows="2" placeholder="Only if HQ asks: paste a new join link from HQ (Setup page)"></textarea>
+        <div class="set-row"><button class="btn ghost" data-set="join">Use this link</button>${a ? '<button class="btn ghost" data-set="signout">Sign out</button>' : ''}</div></section>
       <section class="set-sec"><h4>Setup</h4>
-        <p><b>${esc(c.title)}</b> · ${c.stations.length} stations · ${c.events.length} events · ${c.students.length} students · <span class="muted">${esc(SD.cfg.source())}</span></p>
-        <button class="btn primary" data-set="download" ${SD.cloud.configured() ? '' : 'disabled'}>${icon('download')}Download setup from HQ</button></section>
-      <section class="set-sec"><h4>Lock this device to a station</h4>
-        <select id="set-lock" class="big-select"><option value="">Not locked (any teacher can check in)</option>${c.stations.map((x) => `<option value="${esc(x.id)}" ${st.lockedStation === x.id ? 'selected' : ''}>${esc(x.name)} · ${esc(x.teacher)}</option>`).join('')}</select></section>
+        <p><b>${esc(c.title)}</b> · ${c.stations.length} stations · ${c.events.length} events · ${Object.keys(c.records).length} records · <span class="muted">${esc(SD.cfg.source())}</span></p>
+        <button class="btn primary" data-set="download" ${SD.cloud.canSend() ? '' : 'disabled'}>${icon('download')}Download setup from HQ</button></section>
       <section class="set-sec"><h4>Saving</h4>
         <label class="check"><input type="checkbox" id="set-csv" ${st.autoCsv ? 'checked' : ''}> Also download a CSV file every time results are saved</label>
         <p class="muted sm">Results are always kept on this device and sent to HQ. Saved files and QR codes: tap the Wi-Fi chip at the top.</p></section>
       <section class="set-sec danger"><h4>End event on this device</h4>
-        <p class="muted sm">Clears this device's saved results and checks it out, ready for a new event. ${n ? `<b>${n} result file${n === 1 ? ' has' : 's have'} not been sent to HQ yet.</b>` : 'Everything has been sent to HQ.'}</p>
+        <p class="muted sm">Clears this device's saved results and signs out, ready for a new event. ${n ? `<b>${n} result file${n === 1 ? ' has' : 's have'} not been sent to HQ yet.</b>` : 'Everything has been sent to HQ.'}</p>
         <button class="btn danger" data-set="end">End event on this device…</button></section>`;
   }
   function openSettings() {
@@ -356,14 +501,7 @@ window.SD = window.SD || {};
       actions: [{ label: 'Close', kind: 'primary', onClick: () => { render(); } }],
       onOpen: (m) => {
         const again = () => { const b = m.querySelector('#st-settings'); if (b) b.innerHTML = settingsInner(); };
-        m.addEventListener('change', (e) => {
-          if (e.target.id === 'set-lock') {
-            st.lockedStation = e.target.value || null;
-            if (st.lockedStation && st.checkIn && st.checkIn.station !== st.lockedStation) toast('Locked. Check out and back in to move to that station.');
-            save(); toast(st.lockedStation ? 'Locked to this station' : 'Unlocked');
-          }
-          if (e.target.id === 'set-csv') { st.autoCsv = e.target.checked; save(); }
-        });
+        m.addEventListener('change', (e) => { if (e.target.id === 'set-csv') { st.autoCsv = e.target.checked; save(); } });
         m.addEventListener('click', async (e) => {
           const b = e.target.closest('[data-set]');
           if (!b) return;
@@ -376,20 +514,19 @@ window.SD = window.SD || {};
             }
             if (k === 'join') {
               const raw = m.querySelector('#set-join').value.trim();
+              const h = /#join=(.+)$/.exec(raw);
               let j = null;
-              try { j = JSON.parse(raw); } catch (err) { const h = /#join=(.+)$/.exec(raw); if (h) j = JSON.parse(decodeURIComponent(h[1])); }
-              const url = j && (j.url || j.u), token = j && (j.token || j.t);
-              if (!url || !token) { toast('That is not HQ setup text or a join link.', 'bad'); return; }
-              SD.cloud.save(url, token);
-              await SD.cloud.call('hello', { deviceUid: st.deviceUid, device: st.deviceName, appVersion: APP_VERSION }, 20000);
-              toast('Connected to HQ'); again();
+              try { j = JSON.parse(h ? decodeURIComponent(h[1]) : raw); } catch (err) { j = null; }
+              const url = j && (j.url || j.u);
+              if (!url || !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { toast('That is not a join link from HQ.', 'bad'); return; }
+              SD.cloud.save(url, '');
+              toast('Connection updated. Sign in again if asked.'); again();
             }
-            if (k === 'disconnect') { SD.cloud.save('', ''); toast('Disconnected. Results stay on this device.'); again(); }
+            if (k === 'signout') { SD.auth.clear(); toast('Signed out. Results stay on this device.'); again(); }
             if (k === 'download') {
               b.disabled = true; b.textContent = 'Downloading…';
               const r = await SD.cloud.call('config', {}, 60000);
               SD.cfg.set(r.config, 'Downloaded from HQ');
-              if (st.lockedStation && !r.config.stations.some((x) => x.id === st.lockedStation)) st.lockedStation = null;
               save(); toast(`Setup downloaded: ${r.config.stations.length} stations · ${r.config.events.length} events`); again();
             }
             if (k === 'end') endOnDevice();
@@ -402,22 +539,43 @@ window.SD = window.SD || {};
     const n = pending().length;
     modal({
       tone: 'bad', icon: 'alert', title: 'End event on this device?',
-      body: `${n ? `<div class="note warn"><b>${n} result file${n === 1 ? ' is' : 's are'} not at HQ yet.</b> Send them first (tap the Wi-Fi chip › Send), or show HQ the QR codes. Ending deletes them from this device.</div>` : '<p>Everything saved here has reached HQ.</p>'}<p>This deletes the saved results on this device and checks it out. The setup and the device name are kept.</p>`,
+      body: `${n ? `<div class="note warn"><b>${n} result file${n === 1 ? ' is' : 's are'} not at HQ yet.</b> Send them first (tap the Wi-Fi chip › Send), or show HQ the QR codes. Ending deletes them from this device.</div>` : '<p>Everything saved here has reached HQ.</p>'}<p>This deletes the saved results on this device and signs out. The setup and the device name are kept.</p>`,
       actions: [{ label: 'Cancel' }, { label: n ? `Delete ${n} unsent and end` : 'End event', kind: 'primary', onClick: () => {
         if (st.checkIn) st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
         Object.assign(st, { checkIn: null, files: {}, payloads: {}, drafts: {}, current: null });
-        save(); render(); sendCheckout(); toast('Event ended on this device');
+        save();
+        sendCheckout().finally(() => { if (APP) SD.auth.clear(); render(); });
+        toast('Event ended on this device');
+      } }],
+    });
+  }
+
+  function checkOut() {
+    const n = pending().length;
+    modal({
+      icon: 'logout', title: APP ? 'Sign out and check out?' : 'Check out?',
+      body: `<p>Saved results stay on this ${APP ? 'device' : 'browser'}${n ? `, including <b>${n} not yet sent to HQ</b>. They send the next time anyone signs in on this device` : ''}.</p>${APP ? '<p class="muted sm">Sign out when you hand this device to someone else or at the end of your events.</p>' : ''}`,
+      actions: [{ label: 'Stay' }, { label: APP ? 'Sign out' : 'Check out', kind: 'primary', onClick: () => {
+        if (st.checkIn) st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
+        st.checkIn = null; save();
+        sendCheckout().finally(() => { if (APP) SD.auth.clear(); render(); });
       } }],
     });
   }
 
   /* ---------- events ---------- */
   function bind() {
-    root().addEventListener('change', (e) => { if (e.target.id === 'st-station') { selStation = e.target.value || null; render(); } if (e.target.id === 'st-sport') { sportFilter = e.target.value; render(); } });
+    root().addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.id === 'st-station') { selStation = t.value || null; render(); }
+      const ev = st.checkIn && station() ? curEv() : null;
+      if (!ev) return;
+      if (t.id === 'pk-sport') pickFrom(t.value, ev.year, ev.gender);
+      if (t.id === 'pk-year') pickFrom(ev.sportName, t.value, ev.gender);
+      if (t.id === 'pk-gender') pickFrom(ev.sportName, ev.year, t.value);
+    });
     root().addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'st-name') root().querySelector('[data-act="name"]').click(); });
     root().addEventListener('click', async (e) => {
-      const evBtn = e.target.closest('[data-ev]');
-      if (evBtn) { st.current = evBtn.dataset.ev; save(); render(); return; }
       const a = e.target.closest('[data-act]');
       if (!a) return;
       const act = a.dataset.act;
@@ -426,45 +584,20 @@ window.SD = window.SD || {};
         if (v.length < 3) { toast('Type a name of at least 3 characters.', 'bad'); return; }
         st.deviceName = v; save(); render();
       }
-      if (act === 'checkin') {
-        const s = config().stations.find((x) => x.id === selStation);
-        if (!s) return;
-        let confirmed = false;
-        let note = '';
-        if (SD.cloud.configured()) {
-          try {
-            if (st.pendingCheckout) await sendCheckout();
-            await SD.cloud.call('checkin', { station: s.id, teacher: s.teacher, device: st.deviceName, deviceUid: st.deviceUid, configVersion: config().version, appVersion: APP_VERSION }, 15000);
-            confirmed = true;
-          } catch (err) {
-            if (err.info && err.info.held) { modal({ tone: 'warn', icon: 'lock', title: 'Station already in use', body: `<p>${esc(err.message)}</p>`, actions: [{ label: 'OK', kind: 'primary' }] }); return; }
-            note = 'Not confirmed with HQ (' + err.message + '). Radio HQ to say you are checked in.';
-          }
-        } else note = 'Not connected to the Google Sheet, so the check-in could not be confirmed. Radio HQ.';
-        st.checkIn = { station: s.id, teacher: s.teacher, at: Date.now(), confirmed, note };
-        st.current = null;
-        selStation = null;
-        save(); render();
-        if (confirmed) sync(true);
-      }
-      if (act === 'checkout') {
-        const n = pending().length;
-        modal({
-          icon: 'logout', title: 'Check out?', body: `<p>Saved results stay in this browser${n ? `, including <b>${n} not yet sent to HQ</b>` : ''}.</p>`,
-          actions: [{ label: 'Stay checked in' }, { label: 'Check out', kind: 'primary', onClick: () => {
-            if (st.checkIn) st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
-            st.checkIn = null; save(); render();
-            sendCheckout();
-          } }],
-        });
-      }
+      if (act === 'checkin') { const s = config().stations.find((x) => x.id === selStation); if (s) await checkIn(s); }
+      if (act === 'checkout') checkOut();
+      if (act === 'signout') { SD.auth.clear(); render(); }
       if (act === 'save') onSave();
       if (act === 'discard') { delete st.drafts[curEv().id]; save(); render(); }
       if (act === 'outbox') openOutbox();
       if (act === 'settings') askPin();
       if (act === 'retry') sync(false);
+      if (act === 'relogin') relogin();
+      if (act === 'evlist') openEventList();
+      if (act === 'prev-ev' || act === 'next-ev') { const evs = events(); const i = evs.indexOf(curEv()) + (act === 'next-ev' ? 1 : -1); if (evs[i]) selectEvent(evs[i].id); }
     });
     window.addEventListener('online', () => sync(true));
+    if (window.matchMedia) { const mq = window.matchMedia('(max-width: 720px)'); const re = () => { if (st.checkIn && !busy()) render(); }; if (mq.addEventListener) mq.addEventListener('change', re); }
     setInterval(() => { if (navigator.onLine) sync(true); }, 30000);
     setTimeout(() => sync(true), 1500);
   }

@@ -148,6 +148,20 @@
     var w = ranked.podium[0];
     return w && beatsRecord(kind, w.best, record) ? { row: w, old: record } : null;
   }
+  // A new record only replaces the old one once a person confirms it (on the iPad, in the Sheet or at HQ).
+  // The confirmation travels as a flag on the result file: "New record confirmed: 47.50s by Student Name [4750]".
+  var RECORD_FLAG = 'New record confirmed';
+  function recordFlag(kind, row) { return RECORD_FLAG + ': ' + formatMark(kind, row.best) + ' by ' + (cleanName(row.name) || row.form) + ' [' + row.best + ']'; }
+  function isRecordFlag(f) { return String(f).indexOf(RECORD_FLAG + ':') === 0; }
+  function confirmedRecordValues(e) {
+    var out = [];
+    (e ? (e.byDevice ? payloadsOf(e) : [e]) : []).forEach(function (p) {
+      (p.flags || []).forEach(function (f) { var m = /^New record confirmed: .*\[(\d+)\]$/.exec(String(f)); if (m) out.push(Number(m[1])); });
+    });
+    return out;
+  }
+  function recordConfirmed(e, rc) { return !!rc && confirmedRecordValues(e).indexOf(rc.row.best) >= 0; }
+  function warningFlags(flags) { return (flags || []).filter(function (f) { return !isRecordFlag(f); }); }
   function pointsFor(place, entrants, scoring) {
     if (!place) return 0;
     var sc = scoring || { mode: 'entrants', table: DEFAULT_TABLE };
@@ -408,6 +422,10 @@
     rejected: 'Rejected: damaged or changed',
     'checked-in': 'Checked in',
     'checked-out': 'Checked out',
+    'signed-in': 'Signed in',
+    'login-failed': 'Wrong user ID or password',
+    'login-locked': 'Locked after too many tries',
+    'record-confirmed': 'New record confirmed',
   };
 
   /* ------------------------------------------------------------------ config helpers */
@@ -434,8 +452,31 @@
   function studentName(config, id) { var s = ix(config).students[id]; return s ? s.name : ''; }
   function entryFor(config, eventId, form) { var e = config.entries[eventId]; return (e && e[form]) || null; }
   // Station ID "All" (stored as '*') puts an event on every station's list.
+  // Several stations can share an event: stored as "station-1,station-14".
   var ANY_STATION = '*';
-  function stationEvents(config, stationId) { return config.events.filter(function (e) { return e.station === stationId || e.station === ANY_STATION; }); }
+  function stationIdsOf(event) { return String(event.station || '').split(',').filter(Boolean); }
+  function stationEvents(config, stationId) { return config.events.filter(function (e) { return e.station === ANY_STATION || stationIdsOf(e).indexOf(stationId) >= 0; }); }
+  function parseStations(raw, stations, stationIds) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (/^(\*|all|any|all stations|any station|)$/i.test(s)) return { value: ANY_STATION };
+    if (stationIds[s]) return { value: s };
+    var whole = stations.filter(function (x) { return norm(x.name) === norm(s); })[0];
+    if (whole) return { value: whole.id };
+    var ids = [], bad = '', any = false;
+    var one = function (p) {
+      if (/^(\*|all|any)$/i.test(p)) { any = true; return true; }
+      var id = stationIds[p] ? p : (stations.filter(function (x) { return norm(x.name) === norm(p); })[0] || {}).id;
+      if (id && ids.indexOf(id) < 0) ids.push(id);
+      return !!id;
+    };
+    // Commas separate stations; within a piece, a station name may have spaces ("Long Jump"), IDs may not.
+    s.split(/[,;|+]+/).map(function (p) { return p.trim(); }).filter(Boolean).forEach(function (piece) {
+      if (one(piece)) return;
+      piece.split(/\s+/).forEach(function (p) { if (!one(p)) bad = bad || p; });
+    });
+    if (bad) return { bad: bad };
+    return { value: any ? ANY_STATION : ids.join(',') };
+  }
   // Students who belong to this event: its group if the setup has groups, otherwise same year and gender.
   function candidatesFor(config, event) {
     var inGroup = event.group ? config.students.filter(function (s) { return s.group && norm(s.group) === norm(event.group); }) : [];
@@ -457,6 +498,8 @@
   }
   function csvCell(v) {
     var s = String(v == null ? '' : v);
+    // A cell starting with = + @ would run as a formula when the file is opened in Excel or Sheets.
+    if (/^[=+@\t\r]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   function toCsv(rows) { return rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n'; }
@@ -661,12 +704,10 @@
       if (!sportName) { errors.push(line + ': sport is missing.'); return; }
       if (!year) { errors.push(line + ': year "' + et.get(r, ['Year']) + '" is not 7–11 or 12–13.'); return; }
       if (!gender) { errors.push(line + ': gender "' + et.get(r, ['Gender']) + '" should be Girls or Boys.'); return; }
-      if (/^(\*|all|any|all stations|any station|)$/i.test(station)) station = ANY_STATION;
-      else if (!stationIds[station]) {
-        var byName = stations.filter(function (s) { return norm(s.name) === norm(station); })[0];
-        if (byName) station = byName.id;
-        else { errors.push(line + ': station "' + station + '" is not on the Stations tab.'); return; }
-      }
+      // One station ID, several separated by spaces or commas ("station-1 station-14"), a station name, or All.
+      var stRes = parseStations(station, stations, stationIds);
+      if (stRes.bad) { errors.push(line + ': station "' + stRes.bad + '" is not on the Stations tab.'); return; }
+      station = stRes.value;
       var typed = norm(et.get(r, ['Type', 'Kind']));
       var kind = typed === 'field' || typed === 'track' ? typed : guessKind(sportName);
       var id = et.get(r, ['Event ID', 'ID']) || eventIdFor(year, gender, sportName);
@@ -969,32 +1010,44 @@
       if (!res) return;
       var rk = rank(e.kind, rowsOf(res));
       var rc = recordCheck(e.kind, rk, config.records[e.id]);
+      var ok = recordConfirmed(res, rc);
       rk.podium.filter(function (r) { return r.place <= 3; }).forEach(function (r) {
         var g = GENDERS.filter(function (x) { return x.id === e.gender; })[0];
-        rows.push([yearOf(config, e.year).csv, g ? g.csv : '', ['', 'Gold', 'Silver', 'Bronze'][r.place], e.sportName, r.name, classLabel(config, e, r.form), houseOf(config, r.form).name, formatMark(e.kind, r.best), r.status, rc && rc.row.index === r.index ? 'New record' : '']);
+        rows.push([yearOf(config, e.year).csv, g ? g.csv : '', ['', 'Gold', 'Silver', 'Bronze'][r.place], e.sportName, r.name, classLabel(config, e, r.form), houseOf(config, r.form).name, formatMark(e.kind, r.best), r.status, rc && rc.row.index === r.index ? (ok ? 'New record' : 'Possible record (not confirmed)') : '']);
       });
     });
     return rows;
   }
+  // Every winner who beats the record. confirmed = someone pressed Confirm (only those replace the record).
   function recordsBroken(config, results) {
     var out = [];
     Object.keys(results).forEach(function (id) {
       var ev = eventOf(config, id);
       if (!ev) return;
       var rc = recordCheck(ev.kind, rank(ev.kind, rowsOf(results[id])), config.records[id]);
-      if (rc) out.push({ event: ev, row: rc.row, old: rc.old, result: results[id] });
+      if (rc) out.push({ event: ev, row: rc.row, old: rc.old, result: results[id], confirmed: recordConfirmed(results[id], rc) });
     });
     return out.sort(function (a, b) { return b.result.receivedAt - a.result.receivedAt; });
   }
+  // The current record for an event: today's confirmed new record if there is one, otherwise the old one.
+  function currentRecord(config, results, eventId) {
+    var ev = eventOf(config, eventId);
+    var old = config.records[eventId] || null;
+    var res = results && results[eventId];
+    if (!ev || !res) return old;
+    var rc = recordCheck(ev.kind, rank(ev.kind, rowsOf(res)), old);
+    if (!rc || !recordConfirmed(res, rc)) return old;
+    return { value: rc.row.best, holder: rc.row.name + ' (' + classLabel(config, ev, rc.row.form) + ')', set: String(config.date ? config.date.slice(0, 4) : new Date(res.savedAt || Date.now()).getFullYear()), previous: old };
+  }
   function updatedRecordsRows(config, results) {
     var broken = {};
-    recordsBroken(config, results).forEach(function (b) { broken[b.event.id] = b; });
+    recordsBroken(config, results).forEach(function (b) { if (b.confirmed) broken[b.event.id] = b; });
     var rows = [['Event ID', 'Record', 'Holder', 'Year set']];
     var year = String(config.date ? config.date.slice(0, 4) : new Date().getFullYear());
     config.events.forEach(function (e) {
       var b = broken[e.id];
       var old = config.records[e.id];
-      if (b) rows.push([e.id, rawMark(e.kind, b.row.best), b.row.name, year]);
+      if (b) rows.push([e.id, rawMark(e.kind, b.row.best), b.row.name + ' (' + classLabel(config, e, b.row.form) + ')', year]);
       else if (old) rows.push([e.id, rawMark(e.kind, old.value), old.holder, old.set]);
     });
     return rows;
@@ -1006,7 +1059,8 @@
     fnv1a: fnv1a, parseMark: parseMark, formatMark: formatMark, rawMark: rawMark, csvMark: csvMark, cleanName: cleanName, slug: slug, norm: norm,
     bestOf: bestOf, rank: rank, recordCheck: recordCheck, beatsRecord: beatsRecord, pointsFor: pointsFor, validate: validate,
     canonical: canonical, hashPayload: hashPayload, makePayload: makePayload, makePayloadFrom: makePayloadFrom, stripEntry: stripEntry, verifyPayload: verifyPayload, mergeInto: mergeInto, rowsOf: rowsOf, payloadsOf: payloadsOf, combine: combine, ANY_STATION: ANY_STATION,
-    eventOf: eventOf, yearOf: yearOf, houseOf: houseOf, classLabel: classLabel, studentName: studentName, entryFor: entryFor, stationEvents: stationEvents,
+    RECORD_FLAG: RECORD_FLAG, recordFlag: recordFlag, isRecordFlag: isRecordFlag, confirmedRecordValues: confirmedRecordValues, recordConfirmed: recordConfirmed, warningFlags: warningFlags, currentRecord: currentRecord,
+    eventOf: eventOf, yearOf: yearOf, houseOf: houseOf, classLabel: classLabel, studentName: studentName, entryFor: entryFor, stationEvents: stationEvents, stationIdsOf: stationIdsOf,
     candidatesFor: candidatesFor, rosterFor: rosterFor, openRows: openRows,
     toCsv: toCsv, parseCsv: parseCsv, payloadCsvRows: payloadCsvRows, payloadCsv: payloadCsv, payloadsFromCsv: payloadsFromCsv, localStamp: localStamp,
     toQR: toQR, fromQR: fromQR,
