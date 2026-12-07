@@ -57,7 +57,7 @@ window.SD = window.SD || {};
     </div></div>`;
   }
   function loginBox() {
-    return SD.ui.loginHtml({ eyebrow: `${config().title} · ${st.deviceName}`, title: 'Sign in to your station', sub: 'Use the user ID and password HQ gave you. You are checked in to your station straight away.' })
+    return SD.ui.loginHtml({ eyebrow: `${config().title} · ${st.deviceName}`, title: 'Sign in', sub: 'Use the results login from HQ, then choose your station.', placeholder: 'results' })
       + `<button class="btn ghost sm gear" data-act="settings" aria-label="Settings">${icon('gear')}Settings</button>`;
   }
   function bindLoginBox(r) {
@@ -66,7 +66,7 @@ window.SD = window.SD || {};
   async function afterLogin(a) {
     toast(`Signed in as ${a.name.split(' · ')[0]}`);
     await refreshSetup(true);
-    if (a.role !== 'hq') {
+    if (a.role !== 'hq' && a.station && a.station !== '*') {
       const s = config().stations.find((x) => x.id === a.station);
       if (s) { await checkIn(s); return; }
       toast('Your station is not in the setup on this device. Choose it below or ask HQ.', 'bad');
@@ -84,17 +84,17 @@ window.SD = window.SD || {};
   function checkInHtml() {
     const locks = SD.hqdb.state.checkins || {};
     const a = SD.auth.get();
-    const choices = a && a.role !== 'hq' ? config().stations.filter((s) => s.id === a.station) : config().stations;
+    const choices = a && a.role !== 'hq' && a.station && a.station !== '*' ? config().stations.filter((s) => s.id === a.station) : config().stations;
     return `<div class="checkin"><div class="checkin-card">
       ${APP ? `<button class="btn ghost sm gear" data-act="settings" aria-label="Settings">${icon('gear')}Settings</button>` : ''}
       <div class="brand-mark lg">JC</div>
       <div class="eyebrow">${esc(config().title)} · ${APP ? 'Check in' : 'Backup station check-in'}</div>
-      <h1>Which station?</h1>
+      <h1>Which station are you?</h1>
       <p class="muted">This device is <b>${esc(st.deviceName)}</b>${a ? `, signed in as <b>${esc(a.name)}</b>` : ''}. A station can only be open on one device at a time.</p>
       <label class="field-label" for="st-station">Station</label>
       <select id="st-station" class="big-select">
         <option value="">Choose the station</option>
-        ${choices.map((s) => `<option value="${esc(s.id)}" ${selStation === s.id ? 'selected' : ''}>${esc(s.name)} · ${esc(s.teacher)}${locks[s.id] ? ` (in use on ${esc(locks[s.id].device)})` : ''}</option>`).join('')}
+        ${choices.map((s) => `<option value="${esc(s.id)}" ${selStation === s.id ? 'selected' : ''}>${esc(s.teacher)} · ${esc(s.name)}${locks[s.id] ? ` (in use on ${esc(locks[s.id].device)})` : ''}</option>`).join('')}
       </select>
       <button class="btn primary big block" data-act="checkin" ${selStation ? '' : 'disabled'}>Check in</button>
       ${APP ? `<button class="btn ghost block" data-act="signout">${icon('logout')}Sign out</button>` : ''}
@@ -396,7 +396,7 @@ window.SD = window.SD || {};
       if (st.checkIn && !st.checkIn.confirmed) await confirmCheckin();
       const files = pending().map((f) => st.payloads[f.eventId]).filter(Boolean);
       if (files.length) {
-        const r = await SD.cloud.call('submit', { files, source: APP ? 'Wi-Fi sync' : 'Backup station', device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn ? st.checkIn.teacher : '', station: st.checkIn ? st.checkIn.station : '', pending: files.length, configVersion: config().version, appVersion: APP_VERSION });
+        const r = await SD.cloud.call('submit', { epoch: SD.cloud.epoch(), files, source: APP ? 'Wi-Fi sync' : 'Backup station', device: st.deviceName, deviceUid: st.deviceUid, teacher: st.checkIn ? st.checkIn.teacher : '', station: st.checkIn ? st.checkIn.station : '', pending: files.length, configVersion: config().version, appVersion: APP_VERSION });
         r.results.forEach((x, i) => {
           const f = st.files[files[i].eventId];
           if (f && f.version === files[i].version && x.outcome !== 'rejected') { f.sync = 'sent'; f.sentAt = Date.now(); }
@@ -408,7 +408,7 @@ window.SD = window.SD || {};
       }
       st.lastError = '';
     } catch (e) {
-      st.lastError = e.auth ? '' : e.message;
+      st.lastError = e.auth || (e.info && e.info.reset) ? '' : e.message;
       st.lastErrorAt = Date.now();
       if (!quiet) toast(e.message, 'bad');
     } finally {
@@ -601,6 +601,15 @@ window.SD = window.SD || {};
     setInterval(() => { if (navigator.onLine) sync(true); }, 30000);
     setTimeout(() => sync(true), 1500);
   }
+
+  // HQ started fresh: results on this device belong to the old data, so they are cleared (device name kept).
+  SD.onReset((prev) => {
+    const had = Object.keys(st.files).length || Object.keys(st.drafts).length || st.checkIn;
+    Object.assign(st, { checkIn: null, files: {}, payloads: {}, drafts: {}, current: null, pendingCheckout: null, lastError: '' });
+    save();
+    if (had && prev) setTimeout(() => toast('HQ started fresh: old results on this device were cleared.'), 0);
+    setTimeout(() => { if (!busy()) render(); }, 0);
+  });
 
   SD.station = { render, bind, state: st };
 })(window.SD);

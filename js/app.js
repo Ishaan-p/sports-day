@@ -42,7 +42,7 @@ window.SD = window.SD || {};
     box.hidden = false;
     if (box.dataset.shown) return;
     box.dataset.shown = '1';
-    box.innerHTML = SD.ui.loginHtml({ eyebrow: 'JC Sports Day · HQ', title: 'HQ sign-in', sub: 'For the innovation team. Teachers enter results at <b>entry.html</b> with their own login.', hqOnly: true });
+    box.innerHTML = SD.ui.loginHtml({ eyebrow: 'JC Sports Day · HQ', title: 'HQ sign-in', sub: 'For the innovation team. Teachers enter results at <b>entry.html</b> with the results login.', hqOnly: true, placeholder: 'hq' });
     SD.ui.bindLogin(box, { hqOnly: true, device: 'HQ website', onDone: () => { box.hidden = true; box.dataset.shown = ''; box.innerHTML = ''; document.getElementById('topbar').hidden = false; start(); } });
   }
   function topbar() {

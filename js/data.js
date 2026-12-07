@@ -77,6 +77,19 @@ window.SD = window.SD || {};
     clear() { auth = null; try { localStorage.removeItem('jcsd-auth'); } catch (e) { /* ignore */ } emit(); },
   };
 
+  /* ---------- starting fresh ---------- */
+  // HQ starting fresh (startFresh in Apps Script, or End event) changes the Sheet's data "epoch". A device that
+  // sees a different epoch clears the results it holds (they belong to the old data), so test results never return.
+  const resetFns = [];
+  function checkEpoch(ep) {
+    if (ep === undefined || ep === null || ep === '') return;
+    ep = String(ep);
+    const cur = store.get('jcsd-epoch', null);
+    if (cur === ep) return;
+    store.set('jcsd-epoch', ep);
+    resetFns.forEach((fn) => { try { fn(cur); } catch (e) { console.error(e); } });
+  }
+
   /* ---------- Google Sheet connection ---------- */
   // The web app URL is built in (data/connection.js); it is useless without a login. HQ can also keep the
   // access code from setup(), only to make the setup QR code for the native iPad app.
@@ -114,6 +127,7 @@ window.SD = window.SD || {};
       } finally { clearTimeout(timer); }
       let data;
       try { data = await res.json(); } catch (e) { throw new Error('The web app answered with a page instead of data. Deploy it with "Who has access: Anyone" and copy the URL that ends in /exec.'); }
+      checkEpoch(data.epoch);
       if (!data.ok) {
         const err = new Error(data.error || 'The Google Sheet refused the request.');
         err.info = data;
@@ -122,6 +136,7 @@ window.SD = window.SD || {};
       }
       return data;
     },
+    epoch: () => store.get('jcsd-epoch', null),
     async login(user, password, device) {
       const d = await cloud.post({ action: 'login', user: String(user || '').trim().toLowerCase(), password: String(password || ''), device: device || '' }, 30000);
       // The session is valid for about 20 hours from the Sheet's clock; use this device's clock for the same length.
@@ -291,7 +306,11 @@ window.SD = window.SD || {};
     },
   };
 
+  // HQ's own copy is cleared too (the Sheet's copy is the shared one).
+  resetFns.push(() => { if (Object.keys(hq.state.db.results).length || hq.state.queue.length || hq.state.cloudLog.length) hq.clear(); });
+
   SD.store = store;
+  SD.onReset = (fn) => resetFns.push(fn);
   SD.auth = authApi;
   SD.cfg = cfg;
   SD.cloud = cloud;

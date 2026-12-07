@@ -221,7 +221,7 @@ window.SD = window.SD || {};
       <div class="login-brand"><span class="brand-mark lg">JC</span><div><div class="eyebrow">${esc(opts.eyebrow || 'Sports Day')}</div><h1>${esc(opts.title || 'Sign in')}</h1></div></div>
       ${opts.sub ? `<p class="muted">${opts.sub}</p>` : ''}
       <label class="field-label" for="login-user">${icon('user')}User ID</label>
-      <input id="login-user" class="big-input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. nstewart" value="${esc(opts.user || '')}">
+      <input id="login-user" class="big-input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="${esc(opts.placeholder || 'User ID')}" value="${esc(opts.user || '')}">
       <label class="field-label" for="login-pass">${icon('key')}Password</label>
       <div class="pass-row"><input id="login-pass" class="big-input" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false"><button type="button" class="btn ghost" data-showpass aria-label="Show password">Show</button></div>
       <p class="login-err" id="login-err" role="alert" hidden></p>
