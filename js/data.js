@@ -94,15 +94,17 @@ window.SD = window.SD || {};
   // The web app URL is built in (data/connection.js); it is useless without a login. HQ can also keep the
   // access code from setup(), only to make the setup QR code for the native iPad app.
   const builtin = window.JCSD_CONNECTION && window.JCSD_CONNECTION.url ? window.JCSD_CONNECTION : null;
+  // A URL saved on this device is used only if it was saved while this same built-in URL was current. When the
+  // website ships a new web app URL (a new deployment), every device moves to it by itself.
   let cloudCfg = Object.assign({ url: builtin ? builtin.url : '', token: '' }, store.get('jcsd-cloud', null) || {});
-  if (!cloudCfg.url && builtin) cloudCfg.url = builtin.url;
+  if (builtin && (!cloudCfg.url || cloudCfg.base !== builtin.url)) cloudCfg.url = builtin.url;
   if (/^st-/.test(cloudCfg.token || '')) cloudCfg.token = ''; // the old public station code is no longer accepted
   const cloud = {
     configured: () => !!cloudCfg.url,
     canSend: () => !!cloudCfg.url && (authApi.ok() || !!cloudCfg.token),
     settings: () => Object.assign({}, cloudCfg),
     save(url, token) {
-      cloudCfg = { url: String(url || '').trim(), token: String(token == null ? cloudCfg.token : token).trim() };
+      cloudCfg = { url: String(url || '').trim(), token: String(token == null ? cloudCfg.token : token).trim(), base: builtin ? builtin.url : '' };
       store.set('jcsd-cloud', cloudCfg);
       hq.state.cursor = 0;
       hq.save();
