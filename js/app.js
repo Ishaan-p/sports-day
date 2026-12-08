@@ -42,6 +42,15 @@ window.SD = window.SD || {};
     box.hidden = false;
     if (box.dataset.shown) return;
     box.dataset.shown = '1';
+    if (SD.auth.remembered() && !showLogin.tried) {
+      showLogin.tried = true;
+      box.innerHTML = '<div class="login-card"><div class="login-brand"><span class="brand-mark lg">JC</span><div><div class="eyebrow">JC Sports Day · HQ</div><h1>Signing you in…</h1></div></div></div>';
+      SD.cloud.autoLogin('HQ website').then((a) => {
+        if (a && a.role === 'hq') { box.hidden = true; box.dataset.shown = ''; box.innerHTML = ''; document.getElementById('topbar').hidden = false; start(); return; }
+        SD.auth.clear(); box.dataset.shown = ''; showLogin();
+      }, () => { box.dataset.shown = ''; showLogin(); });
+      return;
+    }
     box.innerHTML = SD.ui.loginHtml({ eyebrow: 'JC Sports Day · HQ', title: 'HQ sign-in', sub: 'For the innovation team. Teachers enter results at <b>entry.html</b> with the results login.', hqOnly: true, placeholder: 'hq' });
     SD.ui.bindLogin(box, { hqOnly: true, device: 'HQ website', onDone: () => { box.hidden = true; box.dataset.shown = ''; box.innerHTML = ''; document.getElementById('topbar').hidden = false; start(); } });
   }
@@ -61,7 +70,7 @@ window.SD = window.SD || {};
       <span class="tb-right" id="tb-right"></span>`;
     document.getElementById('topbar').addEventListener('click', (e) => {
       if (e.target.closest('[data-signout]')) {
-        modal({ icon: 'logout', title: 'Sign out of HQ?', body: '<p>Results stored on this computer stay here. Sign in again to see them.</p>', actions: [{ label: 'Cancel' }, { label: 'Sign out', kind: 'primary', onClick: () => { SD.auth.clear(); location.reload(); } }] });
+        modal({ icon: 'logout', title: 'Sign out of HQ?', body: '<p>Results stored on this computer stay here. Sign in again to see them.</p>', actions: [{ label: 'Cancel' }, { label: 'Sign out', kind: 'primary', onClick: () => { SD.auth.signOut(); location.reload(); } }] });
         return;
       }
       const b = e.target.closest('[data-mode]');

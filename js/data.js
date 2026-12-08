@@ -70,11 +70,25 @@ window.SD = window.SD || {};
   // Everyone signs in with a user ID and password. The Sheet checks the password and hands back a signed
   // session (valid about 20 hours) that this browser sends with every request. Nothing works without it.
   let auth = store.get('jcsd-auth', null);
+  // Sign-in link: ...#signin=<user and password, base64>. Read once, remembered on this device, then removed
+  // from the address bar. The part after # never leaves the browser, and the website's code holds no passwords.
+  (function takeSignInLink() {
+    const m = /[#&]signin=([^&]+)/.exec(location.hash || '');
+    if (!m) return;
+    try {
+      const o = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')))));
+      if (o && o.u && o.p) { store.set('jcsd-remember', { u: String(o.u), p: String(o.p) }); store.set('jcsd-auth', null); auth = null; }
+    } catch (e) { /* a damaged link is ignored: the normal sign-in form shows */ }
+    try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
+  })();
   const authApi = {
     get: () => (auth && auth.expires > Date.now() ? auth : null),
     ok: (role) => { const a = authApi.get(); return !!a && (!role || a.role === role); },
     set(a) { auth = a; store.set('jcsd-auth', a); emit(); },
     clear() { auth = null; try { localStorage.removeItem('jcsd-auth'); } catch (e) { /* ignore */ } emit(); },
+    // A device opened from a sign-in link remembers it and signs itself in again whenever needed, until Sign out.
+    remembered: () => store.get('jcsd-remember', null),
+    signOut() { try { localStorage.removeItem('jcsd-remember'); } catch (e) { /* ignore */ } authApi.clear(); },
   };
 
   /* ---------- starting fresh ---------- */
@@ -152,14 +166,27 @@ window.SD = window.SD || {};
       authApi.set({ session: d.session, user: d.user, role: d.role, station: d.station, name: d.name, expires: Date.now() + (d.expires - d.serverTime) - 60000 });
       return authApi.get();
     },
-    async call(action, body, timeoutMs) {
+    // Signs in with the remembered sign-in link, if this device has one. Returns the session or null.
+    async autoLogin(device) {
+      const r = authApi.remembered();
+      if (!r) return null;
+      try { return await cloud.login(r.u, r.p, device || 'Sign-in link'); } catch (e) {
+        if (!e.auth && /Wrong user ID or password/.test(e.message)) { try { localStorage.removeItem('jcsd-remember'); } catch (x) { /* ignore */ } }
+        throw e;
+      }
+    },
+    async call(action, body, timeoutMs, retried) {
       if (!cloudCfg.url) throw new Error('Not connected to the Google Sheet.');
+      if (!authApi.get() && authApi.remembered()) { try { await cloud.autoLogin(); } catch (e) { /* falls through to "Sign in" */ } }
       const a = authApi.get();
       if (!a && !cloudCfg.token) { const e = new Error('Sign in to send to HQ. Saved results are safe on this device.'); e.auth = true; throw e; }
       try {
         return await cloud.post(Object.assign({ action }, a ? { session: a.session } : { token: cloudCfg.token }, body || {}), timeoutMs);
       } catch (e) {
-        if (e.auth && a) authApi.clear();
+        if (e.auth && a) {
+          authApi.clear();
+          if (!retried && authApi.remembered()) return cloud.call(action, body, timeoutMs, true); // expired: sign in again by itself
+        }
         throw e;
       }
     },

@@ -16,6 +16,7 @@ window.SD = window.SD || {};
   let selStation = null;
   let syncing = false;
   let formIdx = 0;
+  let autoTried = false;
   const save = () => SD.store.set(KEY, st);
   const root = () => document.getElementById('station-app');
   const config = () => SD.cfg.get();
@@ -39,6 +40,7 @@ window.SD = window.SD || {};
     const r = root();
     if (!r) return;
     if (!st.deviceName) r.innerHTML = nameHtml();
+    else if (APP && !st.checkIn && !SD.auth.ok() && SD.auth.remembered() && !autoTried) { autoTried = true; r.innerHTML = `<div class="checkin"><div class="checkin-card"><div class="brand-mark lg">JC</div><h1>Signing you in…</h1><p class="muted">Using the sign-in link on this device.</p></div></div>`; SD.cloud.autoLogin(st.deviceName).then(afterLogin, (e) => { toast(e.message, 'bad'); render(); }); }
     else if (APP && !st.checkIn && !SD.auth.ok()) { r.innerHTML = `<div class="checkin">${loginBox()}</div>`; bindLoginBox(r); }
     else if (!st.checkIn) r.innerHTML = checkInHtml();
     else if (!station()) r.innerHTML = `<div class="checkin"><div class="checkin-card"><h1>This station is not in the current setup</h1><p class="muted">The setup changed after you checked in. Your saved results are safe.</p><button class="btn primary big" data-act="checkout">Check out</button></div></div>`;
@@ -522,7 +524,7 @@ window.SD = window.SD || {};
               SD.cloud.save(url, '');
               toast('Connection updated. Sign in again if asked.'); again();
             }
-            if (k === 'signout') { SD.auth.clear(); toast('Signed out. Results stay on this device.'); again(); }
+            if (k === 'signout') { SD.auth.signOut(); toast('Signed out. Results stay on this device.'); again(); }
             if (k === 'download') {
               b.disabled = true; b.textContent = 'Downloading…';
               const r = await SD.cloud.call('config', {}, 60000);
@@ -544,7 +546,7 @@ window.SD = window.SD || {};
         if (st.checkIn) st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
         Object.assign(st, { checkIn: null, files: {}, payloads: {}, drafts: {}, current: null });
         save();
-        sendCheckout().finally(() => { if (APP) SD.auth.clear(); render(); });
+        sendCheckout().finally(() => { if (APP) SD.auth.signOut(); render(); });
         toast('Event ended on this device');
       } }],
     });
@@ -558,7 +560,7 @@ window.SD = window.SD || {};
       actions: [{ label: 'Stay' }, { label: APP ? 'Sign out' : 'Check out', kind: 'primary', onClick: () => {
         if (st.checkIn) st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
         st.checkIn = null; save();
-        sendCheckout().finally(() => { if (APP) SD.auth.clear(); render(); });
+        sendCheckout().finally(() => { if (APP) SD.auth.signOut(); render(); });
       } }],
     });
   }
@@ -586,7 +588,7 @@ window.SD = window.SD || {};
       }
       if (act === 'checkin') { const s = config().stations.find((x) => x.id === selStation); if (s) await checkIn(s); }
       if (act === 'checkout') checkOut();
-      if (act === 'signout') { SD.auth.clear(); render(); }
+      if (act === 'signout') { SD.auth.signOut(); render(); }
       if (act === 'save') onSave();
       if (act === 'discard') { delete st.drafts[curEv().id]; save(); render(); }
       if (act === 'outbox') openOutbox();
