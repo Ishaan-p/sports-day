@@ -25,10 +25,19 @@ window.SD = window.SD || {};
   const nextUp = () => events().find((e) => !st.files[e.id]) || events()[events().length - 1];
   const curEv = () => events().find((e) => e.id === st.current) || nextUp();
   const pending = () => Object.values(st.files).filter((f) => f.sync !== 'sent').sort((a, b) => a.savedAt - b.savedAt);
-  const draftOf = (ev) => st.drafts[ev.id] || (st.payloads[ev.id] ? SD.entry.draftFrom(config(), ev, st.payloads[ev.id]) : SD.entry.blankDraft(config(), ev));
+  const isLg = (ev) => J.isLeague(ev);
+  const draftOf = (ev) => st.drafts[ev.id] || (isLg(ev)
+    ? (st.payloads[ev.id] ? SD.league.draftFrom(config(), st.payloads[ev.id]) : SD.league.blankDraft())
+    : (st.payloads[ev.id] ? SD.entry.draftFrom(config(), ev, st.payloads[ev.id]) : SD.entry.blankDraft(config(), ev)));
+  const rowsFor = (ev, draft) => (isLg(ev) ? SD.league.rows(config(), draft) : SD.entry.rows(config(), ev, draft));
   const phone = () => window.matchMedia && window.matchMedia('(max-width: 720px)').matches;
   function isDirty(ev) {
     if (!st.drafts[ev.id]) return false;
+    if (isLg(ev)) {
+      const now = SD.league.rows(config(), st.drafts[ev.id]);
+      const p = st.payloads[ev.id];
+      return p ? !SD.league.sameRows(J.makePayload({ eventId: ev.id, version: 0, device: 'x', savedAt: 0 }, now).rows, p.rows) : now.length > 0;
+    }
     const rs = SD.entry.rows(config(), ev, st.drafts[ev.id]);
     if (rs.some((r) => r.m.some((v) => typeof v === 'number' && !isFinite(v)))) return true;
     const p = st.payloads[ev.id];
@@ -36,11 +45,23 @@ window.SD = window.SD || {};
     return !SD.entry.sameDraft(st.drafts[ev.id], SD.entry.blankDraft(config(), ev));
   }
 
+  // The data-entry app names itself (rename it in Settings if you like): nothing to type before scanning.
+  if (APP && !st.deviceName) { st.deviceName = 'iPad-' + Math.random().toString(36).slice(2, 6).toUpperCase(); save(); }
+  // A station QR code was just scanned: if this device is checked in somewhere else, check out of there first
+  // (anything not yet sent still goes to HQ), then the QR code signs in and checks in to the new station.
+  (function followStationLink() {
+    const want = SD.cloud.linkStation();
+    if (!APP || !want || !st.checkIn || st.checkIn.station === want) return;
+    st.pendingCheckout = { station: st.checkIn.station, teacher: st.checkIn.teacher, at: Date.now() };
+    st.checkIn = null; st.current = null;
+    save();
+  })();
+
   function render() {
     const r = root();
     if (!r) return;
     if (!st.deviceName) r.innerHTML = nameHtml();
-    else if (APP && !st.checkIn && !SD.auth.ok() && SD.auth.remembered() && !autoTried) { autoTried = true; r.innerHTML = `<div class="checkin"><div class="checkin-card"><div class="brand-mark lg">JC</div><h1>Signing you in…</h1><p class="muted">Using the sign-in link on this device.</p></div></div>`; SD.cloud.autoLogin(st.deviceName).then(afterLogin, (e) => { toast(e.message, 'bad'); render(); }); }
+    else if (APP && !st.checkIn && !SD.auth.ok() && SD.auth.remembered() && !autoTried) { autoTried = true; r.innerHTML = `<div class="checkin"><div class="checkin-card"><div class="brand-mark lg">JC</div><h1>${SD.cloud.linkStation() ? 'Setting up your station…' : 'Signing you in…'}</h1><p class="muted">${SD.cloud.linkStation() ? 'Signing in and checking in from the station QR code.' : 'Using the sign-in link on this device.'}</p></div></div>`; SD.cloud.autoLogin(st.deviceName).then(afterLogin, (e) => { toast(e.message, 'bad'); render(); }); }
     else if (APP && !st.checkIn && !SD.auth.ok()) { r.innerHTML = `<div class="checkin">${loginBox()}</div>`; bindLoginBox(r); }
     else if (!st.checkIn) r.innerHTML = checkInHtml();
     else if (!station()) r.innerHTML = `<div class="checkin"><div class="checkin-card"><h1>This station is not in the current setup</h1><p class="muted">The setup changed after you checked in. Your saved results are safe.</p><button class="btn primary big" data-act="checkout">Check out</button></div></div>`;
@@ -115,6 +136,7 @@ window.SD = window.SD || {};
       } catch (err) {
         if (err.info && err.info.held) { modal({ tone: 'warn', icon: 'lock', title: 'Station already in use', body: `<p>${esc(err.message)}</p><p class="muted sm">If that iPad is broken, ask HQ to release the station (HQ › Setup › Check-in locks).</p>`, actions: [{ label: 'OK', kind: 'primary' }] }); render(); return; }
         if (err.auth) { toast(err.message, 'bad'); render(); return; }
+        if (err.info && err.info.frozen) { modal({ tone: 'warn', icon: 'lock', title: 'Results entry is closed', body: `<p>${esc(err.message)}</p>`, actions: [{ label: 'OK', kind: 'primary' }] }); render(); return; }
         note = 'Not confirmed with HQ (' + err.message + '). Radio HQ to say you are checked in.';
       }
     } else note = 'Not connected to the Google Sheet, so the check-in could not be confirmed. Radio HQ.';
@@ -181,6 +203,7 @@ window.SD = window.SD || {};
 
   /* ---------- main screen ---------- */
   function recordLine(ev) {
+    if (isLg(ev)) return `<div class="rec-line">${icon('trophy')}Sports Day points by house: ${J.leagueOf(config()).final.join(' / ')}</div>`;
     const rec = config().records[ev.id];
     const p = st.payloads[ev.id];
     const mine = p ? J.recordCheck(ev.kind, J.rank(ev.kind, p.rows), rec) : null;
@@ -194,6 +217,8 @@ window.SD = window.SD || {};
     let out = '';
     if (APP && !a && n) out += `<div class="st-note bad">${icon('lock')}<span><b>Signed out.</b> ${n} saved result${n === 1 ? ' is' : 's are'} waiting on this device. Sign in to send ${n === 1 ? 'it' : 'them'}.</span><button class="btn primary sm" data-act="relogin">Sign in</button></div>`;
     else if (st.lastError && SD.cloud.canSend()) out += `<div class="st-note bad">${icon('alert')}<span><b>Not reaching HQ:</b> ${esc(st.lastError)} Results are safe on this ${APP ? 'device' : 'browser'} and send by themselves once it works.</span><button class="btn ghost sm" data-act="retry">Try now</button></div>`;
+    const rs = SD.cloud.state();
+    if (rs !== 'live') out += `<div class="st-note frozen">${icon('lock')}<span><b>${rs === 'stopped' ? 'HQ has stopped results entry.' : 'HQ has paused results.'}</b> Keep saving as normal: everything stays on this device and sends by itself when HQ ${rs === 'stopped' ? 'reopens it' : 'resumes'}.</span></div>`;
     if (st.checkIn.note && !st.checkIn.confirmed) out += `<div class="st-note">${icon('radio')}<span>${esc(st.checkIn.note)}${st.lastError ? '' : ' Retrying by itself.'}</span></div>`;
     return out;
   }
@@ -214,11 +239,11 @@ window.SD = window.SD || {};
       ${pickerHtml(ev)}
       <section class="st-entry" aria-label="Results entry">
         <div class="sheet-head">
-          <div class="sh-main"><div class="eyebrow">${esc(s.where || '')}${ev.time ? ' · ' + esc(ev.time) : ''} · ${ev.kind === 'field' ? `Best of ${ev.attempts} · metres · X = foul` : 'Times like 13.20 or 4:26.00'}</div>
+          <div class="sh-main"><div class="eyebrow">${esc(s.where || '')}${ev.time ? ' · ' + esc(ev.time) : ''} · ${isLg(ev) ? 'Match log · teams from different houses' : ev.kind === 'field' ? `Best of ${ev.attempts} · metres · X = foul` : 'Times like 13.20 or 4:26.00'}</div>
             <h2>${esc(ev.title)}</h2>${recordLine(ev)}</div>
           <div class="file-state">${fileState(ev)}</div>
         </div>
-        <div id="st-entry-box">${SD.entry.render(config(), ev, draftOf(ev), 'st', { cards: phone(), form: formIdx })}</div>
+        <div id="st-entry-box">${isLg(ev) ? SD.league.render(config(), ev, draftOf(ev)) : SD.entry.render(config(), ev, draftOf(ev), 'st', { cards: phone(), form: formIdx })}</div>
       </section>
       <footer class="entry-foot">
         <div class="foot-info" id="st-foot"></div>
@@ -235,6 +260,7 @@ window.SD = window.SD || {};
   function mountEntry() {
     const ev = curEv();
     const box = document.getElementById('st-entry-box');
+    if (isLg(ev)) { mountLeague(ev, box); return; }
     const refresh = () => {
       const r = SD.entry.patch(box, config(), ev, draftOf(ev));
       const dirty = isDirty(ev);
@@ -259,11 +285,26 @@ window.SD = window.SD || {};
     refresh();
   }
 
+  function mountLeague(ev, box) {
+    const refresh = () => {
+      const dirty = isDirty(ev);
+      const f = st.files[ev.id];
+      const lt = J.leagueTable(config(), SD.league.rows(config(), draftOf(ev)));
+      document.getElementById('st-foot').innerHTML = `<b>${lt.played}</b> match${lt.played === 1 ? '' : 'es'}${lt.tie ? ' · <span class="unsaved">Tie: choose the order</span>' : ''}${dirty ? ' · <span class="unsaved">Unsaved</span>' : ''}`;
+      const btn = document.getElementById('st-save');
+      btn.disabled = !!f && !dirty;
+      btn.innerHTML = icon('check') + (f ? (dirty ? `Save v${f.version + 1}` : `Saved v${f.version}`) : 'Save matches');
+      document.getElementById('st-discard').hidden = !(dirty && f);
+    };
+    SD.league.bind(box, { config: config(), event: ev, getDraft: () => draftOf(ev), setDraft: (d) => { st.drafts[ev.id] = d; save(); }, onChange: refresh });
+    refresh();
+  }
+
   /* ---------- saving: checks → new-record confirmation → save ---------- */
   function onSave() {
     const ev = curEv();
-    const rows = SD.entry.rows(config(), ev, draftOf(ev));
-    const v = J.validate(ev.kind, rows, config().records[ev.id], SD.entry.labelFor(config(), ev));
+    const rows = rowsFor(ev, draftOf(ev));
+    const v = isLg(ev) ? J.validateLeague(config(), rows) : J.validate(ev.kind, rows, config().records[ev.id], SD.entry.labelFor(config(), ev));
     if (v.errors.length) { modal({ tone: 'bad', icon: 'alert', eyebrow: 'Not saved', title: 'Fix these before saving', body: list(v.errors), actions: [{ label: 'Go back and fix', kind: 'primary' }] }); return; }
     const f = st.files[ev.id];
     const warnFlags = v.warnings.map((w) => 'Saved despite warning: ' + w);
@@ -279,6 +320,7 @@ window.SD = window.SD || {};
   }
   // A mark that beats the school record must be confirmed by the teacher before it can replace the record.
   function askRecord(ev, rows, flags) {
+    if (isLg(ev)) { doSave(ev, rows, flags); return; }
     const rec = config().records[ev.id];
     const rc = J.recordCheck(ev.kind, J.rank(ev.kind, rows), rec);
     if (!rc) { doSave(ev, rows, flags); return; }
@@ -314,6 +356,7 @@ window.SD = window.SD || {};
       return;
     }
     if (st.autoCsv) SD.ui.download(`${ev.file}_v${p.version}.csv`, J.payloadCsv(config(), p));
+    if (isLg(ev)) { render(); showLeagueSaved(ev, p); sync(true); return; }
     const rk = J.rank(ev.kind, p.rows);
     const rc = J.recordCheck(ev.kind, rk, config().records[ev.id]);
     render();
@@ -336,6 +379,17 @@ window.SD = window.SD || {};
         next ? { label: 'Next: ' + next.title, kind: 'primary', icon: 'arrow', onClick: () => { selectEvent(next.id); } } : { label: 'Done', kind: 'primary' },
       ],
       // Sending may have finished while this was open: redraw so the Wi-Fi chip is up to date.
+      onClose: () => setTimeout(() => { if (st.checkIn && !busy()) render(); }, 0),
+    });
+  }
+
+  function showLeagueSaved(ev, p) {
+    const lt = J.leagueTable(config(), p.rows);
+    modal({
+      tone: 'ok', icon: 'check', eyebrow: 'Saved', title: 'Matches saved',
+      body: `<div class="lg-houses">${lt.houses.map((h) => `<div class="lg-house h-${esc(h.house)}"><span class="lg-place">${['1st', '2nd', '3rd', '4th'][h.place - 1] || '–'}</span><b>${esc(h.name)}</b><span>${h.total} league pts</span><em>+${h.points}</em></div>`).join('')}</div>
+        <div class="saved-file">${icon('file')}<div><b>${esc(ev.title)} · v${p.version}</b><span>${lt.played} matches · saved ${clock(p.savedAt)} on this ${APP ? 'device' : 'browser'} · sends to HQ by itself</span></div></div>`,
+      actions: [{ label: 'QR for runner', icon: 'qr', onClick: () => { showQR(p); return true; } }, { label: 'Done', kind: 'primary' }],
       onClose: () => setTimeout(() => { if (st.checkIn && !busy()) render(); }, 0),
     });
   }
@@ -410,9 +464,9 @@ window.SD = window.SD || {};
       }
       st.lastError = '';
     } catch (e) {
-      st.lastError = e.auth || (e.info && e.info.reset) ? '' : e.message;
+      st.lastError = e.auth || (e.info && (e.info.reset || e.info.frozen)) ? '' : e.message;
       st.lastErrorAt = Date.now();
-      if (!quiet) toast(e.message, 'bad');
+      if (!quiet) toast(e.message, e.info && e.info.frozen ? '' : 'bad');
     } finally {
       syncing = false;
       save();

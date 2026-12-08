@@ -73,6 +73,14 @@ window.SD = window.SD || {};
   // Sign-in link: ...#signin=<user and password, base64>. Read once, remembered on this device, then removed
   // from the address bar. The part after # never leaves the browser, and the website's code holds no passwords.
   (function takeSignInLink() {
+    // Station QR code: ...entry.html#station=k1.<station>.<signature>. Signs in for that one station, checks in.
+    const q = /[#&]station=(k1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(location.hash || '');
+    if (q) {
+      store.set('jcsd-remember', { k: q[1] });
+      store.set('jcsd-auth', null); auth = null;
+      try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
+      return;
+    }
     const m = /[#&]signin=([^&]+)/.exec(location.hash || '');
     if (!m) return;
     try {
@@ -144,6 +152,7 @@ window.SD = window.SD || {};
       let data;
       try { data = await res.json(); } catch (e) { throw new Error('The web app answered with a page instead of data. Deploy it with "Who has access: Anyone" and copy the URL that ends in /exec.'); }
       checkEpoch(data.epoch);
+      if (data.state && data.state !== store.get('jcsd-state', 'live')) { store.set('jcsd-state', data.state); setTimeout(emit, 0); }
       if (!data.ok) {
         const err = new Error(data.error || 'The Google Sheet refused the request.');
         err.info = data;
@@ -153,6 +162,15 @@ window.SD = window.SD || {};
       return data;
     },
     epoch: () => store.get('jcsd-epoch', null),
+    async loginStation(key, device) {
+      const d = await cloud.post({ action: 'login', stationKey: key, device: device || '' }, 30000);
+      authApi.set({ session: d.session, user: d.user, role: d.role, station: d.station, name: d.name, expires: Date.now() + (d.expires - d.serverTime) - 60000 });
+      return authApi.get();
+    },
+    // The station a remembered QR code is for (null for a password sign-in).
+    linkStation: () => { const r = authApi.remembered(); const m = r && r.k ? /^k1\.([^.]+)\./.exec(r.k) : null; return m ? m[1] : null; },
+    // Results switch at HQ: live, paused or stopped (paused and stopped freeze results without erasing them).
+    state: () => store.get('jcsd-state', 'live'),
     async login(user, password, device) {
       let d;
       try {
@@ -170,7 +188,8 @@ window.SD = window.SD || {};
     async autoLogin(device) {
       const r = authApi.remembered();
       if (!r) return null;
-      try { return await cloud.login(r.u, r.p, device || 'Sign-in link'); } catch (e) {
+      try { return r.k ? await cloud.loginStation(r.k, device || 'Station QR') : await cloud.login(r.u, r.p, device || 'Sign-in link'); } catch (e) {
+        if (r.k && /not valid any more/.test(e.message)) { try { localStorage.removeItem('jcsd-remember'); } catch (x) { /* ignore */ } }
         if (!e.auth && /Wrong user ID or password/.test(e.message)) { try { localStorage.removeItem('jcsd-remember'); } catch (x) { /* ignore */ } }
         throw e;
       }
@@ -193,7 +212,7 @@ window.SD = window.SD || {};
   };
 
   /* ---------- HQ database (local copy + sync) ---------- */
-  const blank = () => ({ db: { results: {}, log: [] }, cloudLog: [], queue: [], cursor: 0, lastPull: 0, lastPush: 0, lastError: '', devices: [], checkins: {}, cloudConfigVersion: '', scoring: null, pulling: false });
+  const blank = () => ({ db: { results: {}, log: [] }, cloudLog: [], queue: [], cursor: 0, lastPull: 0, lastPush: 0, lastError: '', devices: [], checkins: {}, cloudConfigVersion: '', scoring: null, pulling: false, stationKeys: {} });
   const hq = {
     state: Object.assign(blank(), store.get('jcsd-hq-v2', {})),
     save() {
@@ -255,7 +274,7 @@ window.SD = window.SD || {};
           hq.save();
         }
       } catch (e) {
-        s.lastError = e.message;
+        s.lastError = e.info && e.info.frozen ? '' : e.message; // paused: corrections wait on this computer and go up on resume
         hq.save();
       } finally {
         hq.pushing = false;
@@ -321,6 +340,24 @@ window.SD = window.SD || {};
       hq.save();
       emit();
     },
+    // Fixed QR codes for each station (HQ only). Kept on this computer so they show even offline.
+    async loadStationLinks() {
+      const r = await cloud.call('stationLinks', {}, 45000);
+      hq.state.stationKeys = r.keys || {};
+      hq.save();
+      emit();
+      return hq.state.stationKeys;
+    },
+    stationLink(stationId) {
+      const k = (hq.state.stationKeys || {})[stationId];
+      return k ? location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html#station=' + k : '';
+    },
+    async setResultsState(state) {
+      const r = await cloud.call('setState', { state, device: 'HQ website' }, 30000);
+      store.set('jcsd-state', r.state);
+      emit();
+      return r.state;
+    },
     async releaseStation(stationId) {
       await cloud.call('release', { station: stationId });
       delete hq.state.checkins[stationId];
@@ -329,7 +366,9 @@ window.SD = window.SD || {};
       hq.pull();
     },
     clear() {
+      const keys = hq.state.stationKeys;
       hq.state = blank();
+      hq.state.stationKeys = keys || {}; // the station QR codes never change, so keep them
       hq.save();
       emit();
     },

@@ -61,6 +61,9 @@ window.SD = window.SD || {};
 
   function head(title, sub, right) {
     const s = SD.hqdb.state;
+    const rs = SD.cloud.state();
+    const stateChip = rs === 'live' ? '' : `<button class="chip ${rs === 'stopped' ? 'bad' : 'warn'}" data-page="setup">${icon('lock')}Results ${rs === 'stopped' ? 'stopped' : 'paused'}</button>`;
+    right = stateChip + (right || '');
     const conn = SD.cloud.configured()
       ? (s.lastError ? `<button class="chip bad" data-page="setup">${icon('alert')}${esc(s.lastError.slice(0, 60))}</button>` : `<span class="chip ok">${icon('cloud')}Google Sheet · ${clock(s.lastPull)}</span>`)
       : `<button class="chip warn" data-page="setup">${icon('wifiOff')}This computer only</button>`;
@@ -126,6 +129,12 @@ window.SD = window.SD || {};
     if (!res) return '<div class="card-h"><h3>Latest result</h3></div><p class="empty">No results yet. They appear here as stations sync.</p>';
     const ev = J.eventOf(C(), res.eventId);
     if (!ev) return '<div class="card-h"><h3>Latest result</h3></div><p class="empty">The latest result is for an event not in the current setup.</p>';
+    if (J.isLeague(ev)) {
+      const lt = J.leagueTable(C(), J.rowsOf(res));
+      return `<div class="card-h"><h3>Latest result</h3><button class="link" data-open-ev="${esc(ev.id)}">Open</button></div>
+        <div class="latest-meta">${sportIcon(ev.sportName)}<b>${esc(ev.title)}</b><span class="chip">${sourceIcon(res.source)}${esc(res.source)} · v${res.version} · ${clock(res.receivedAt)}</span></div>
+        <div class="lg-houses">${lt.houses.map((h) => `<div class="lg-house h-${esc(h.house)}"><span class="lg-place">${['1st', '2nd', '3rd', '4th'][h.place - 1] || '–'}</span><b>${esc(h.name)}</b><span>${h.total} league pts</span><em>+${h.points}</em></div>`).join('')}</div>`;
+    }
     const rk = J.rank(ev.kind, J.rowsOf(res));
     return `<div class="card-h"><h3>Latest result</h3><button class="link" data-open-ev="${esc(ev.id)}">Open</button></div>
       <div class="latest-meta">${sportIcon(ev.sportName)}<b>${esc(ev.title)}</b><span class="chip">${sourceIcon(res.source)}${esc(res.source)} · v${res.version} · ${clock(res.receivedAt)}</span></div>
@@ -135,7 +144,7 @@ window.SD = window.SD || {};
   function stationsCard() {
     const s = SD.hqdb.state;
     return `<div class="card-h"><h3>Stations</h3><span class="muted sm">${SD.cloud.canSend() ? 'Check-ins and devices, live from the Sheet' : 'Connect the Sheet to see check-ins'}</span></div>
-      <div class="table-wrap"><table class="data compact"><thead><tr><th>Station</th><th>Teacher</th><th>Device</th><th class="num">Received</th><th>Last seen</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="data compact"><thead><tr><th>Station</th><th>Teacher</th><th>QR</th><th>Device</th><th class="num">Received</th><th>Last seen</th></tr></thead><tbody>
       ${C().stations.map((stn) => {
         const ci = s.checkins[stn.id];
         const dev = ci ? s.devices.find((d) => d.deviceUid === ci.deviceUid) : null;
@@ -146,11 +155,13 @@ window.SD = window.SD || {};
         const due = all ? 0 : evs.filter((e) => statusOf(e) === 'awaiting').length;
         const stale = dev && dev.configVersion && dev.configVersion !== C().version;
         return `<tr><td><b>${esc(stn.name)}</b></td><td>${esc(stn.teacher)}</td>
+          <td><button class="btn ghost sm qr-btn" data-station-qr="${esc(stn.id)}" title="Show the QR code the teacher scans">${icon('qr')}<span>QR</span></button></td>
           <td>${ci ? `<span class="chip ok">${icon('ipad')}${esc(ci.device)}</span>${dev && dev.pending ? ` <span class="chip warn">${dev.pending} waiting</span>` : ''}${stale ? ' <span class="chip warn" title="This iPad has different setup data">Old setup</span>' : ''}` : (out ? `<span class="chip warn">${icon('logout')}Checked out · ${esc(out.device)} · ${clock(out.lastSeen)}</span>${out.pending ? ` <span class="chip warn">${out.pending} waiting</span>` : ''}` : '<span class="chip">Not checked in</span>')}</td>
           <td class="num">${all ? `${got} event${got === 1 ? '' : 's'}` : `${got}/${evs.length}`}${due ? ` <span class="chip warn">${due} due</span>` : ''}</td>
           <td>${dev ? clock(dev.lastSeen) : out ? clock(out.lastSeen) : '–'}</td></tr>`;
       }).join('')}
-      ${Object.keys(s.checkins || {}).filter((id) => !C().stations.some((x) => x.id === id)).map((id) => `<tr><td><b>${esc(id)}</b> <span class="chip warn" title="This station is not in this computer's setup. Setup › Load from the Google Sheet.">Not in this setup</span></td><td>${esc(s.checkins[id].teacher)}</td><td><span class="chip ok">${icon('ipad')}${esc(s.checkins[id].device)}</span></td><td class="num">–</td><td>${clock(s.checkins[id].since)}</td></tr>`).join('')}</tbody></table></div>`;
+      ${Object.keys(s.checkins || {}).filter((id) => !C().stations.some((x) => x.id === id)).map((id) => `<tr><td><b>${esc(id)}</b> <span class="chip warn" title="This station is not in this computer's setup. Setup › Load from the Google Sheet.">Not in this setup</span></td><td>${esc(s.checkins[id].teacher)}</td><td></td><td><span class="chip ok">${icon('ipad')}${esc(s.checkins[id].device)}</span></td><td class="num">–</td><td>${clock(s.checkins[id].since)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="demo-row"><button class="btn ghost sm" data-act="print-qr">${icon('qr')}Print all station QR codes</button></div>`;
   }
   function recordsCard(recs) {
     return `<div class="card-h"><h3>New school records</h3><button class="link" data-page="records">All records</button></div>
@@ -163,10 +174,11 @@ window.SD = window.SD || {};
       <tr class="total"><td>Total</td>${C().houses.map((h) => `<td class="num">${totals[h.id] || 0}</td>`).join('')}</tr></tbody></table></div>`;
   }
   function scoringStrip(sc) {
-    const cells = sc.mode === 'entrants' ? Array.from({ length: 12 }, (_, i) => 12 - i) : sc.table;
+    const table = sc.mode === 'entrants' ? Array.from({ length: 12 }, (_, i) => 12 - i) : sc.table.concat([0]);
+    const label = (i) => (sc.mode === 'table' && i === table.length - 1 ? `${i + 1}+` : `${i + 1}`);
     return `<div class="card-h"><h3>Points allocation</h3><button class="btn ghost sm" data-page="scoring">${icon('sliders')}Edit scoring</button></div>
-      <div class="table-wrap"><table class="data strip"><thead><tr><th>Place</th>${cells.map((_, i) => `<th class="num">${i + 1}${i === cells.length - 1 ? '+' : ''}</th>`).join('')}</tr></thead><tbody><tr><td>Points</td>${cells.map((p) => `<td class="num"><b>${p}</b></td>`).join('')}</tr></tbody></table></div>
-      <p class="muted sm">${sc.mode === 'entrants' ? 'Entrants minus place, plus 1 (shown for 12 finishers).' : 'Fixed points table.'} Ties share the higher place.</p>`;
+      <div class="table-wrap"><table class="data strip"><thead><tr><th>Place</th>${table.map((_, i) => `<th class="num">${label(i)}</th>`).join('')}</tr></thead><tbody><tr><td>Points</td>${table.map((p) => `<td class="num"><b>${p}</b></td>`).join('')}</tr></tbody></table></div>
+      <p class="muted sm">${sc.mode === 'entrants' ? 'Entrants minus place, plus 1 (shown for 12 finishers).' : 'As printed on the results sheets.'} Ties share the higher place. Captain\'s Ball: 40 / 30 / 20 / 10 to the houses by league total.</p>`;
   }
 
   /* ---------- events ---------- */
@@ -185,12 +197,13 @@ window.SD = window.SD || {};
       <section class="card flush"><div class="table-wrap"><table class="data rows-click"><thead><tr><th>Time</th><th>Event</th><th>Station</th><th>Status</th><th>Winner</th><th>Version</th><th>Arrived via</th></tr></thead><tbody>
         ${evs.map((e) => {
           const res = R()[e.id];
-          const rk = res ? J.rank(e.kind, J.rowsOf(res)) : null;
+          const lgTop = res && J.isLeague(e) ? J.leagueTable(C(), J.rowsOf(res)).houses[0] : null;
+          const rk = res && !J.isLeague(e) ? J.rank(e.kind, J.rowsOf(res)) : null;
           const win = rk ? rk.podium[0] : null;
           const rc = rk ? J.recordCheck(e.kind, rk, C().records[e.id]) : null;
           return `<tr data-open-ev="${esc(e.id)}" tabindex="0"><td class="num">${esc(e.time || '')}</td><td><span class="ev-cell">${sportIcon(e.sportName, 'sm')}<b>${esc(e.title)}</b></span>${rc ? ` <span class="chip gold">${icon('star')}${J.recordConfirmed(res, rc) ? 'New record' : 'Record?'}</span>` : ''}</td><td>${esc(stationName(e.station))}</td>
             <td>${STATUS_CHIP[statusOf(e)]}${res && res.conflict ? ' <span class="chip warn">Review</span>' : ''}</td>
-            <td>${win ? `${houseTag(J.classLabel(C(), e, win.form), win.form)} ${esc(win.name)}` : '–'}</td><td>${res ? 'v' + res.version : '–'}</td><td>${res ? `${sourceIcon(res.source)} ${esc(res.source)}` : '–'}</td></tr>`;
+            <td>${lgTop ? `<span class="form-tag h-${esc(lgTop.house)}"><i></i>${esc(lgTop.name)}</span> ${lgTop.total} league pts` : win ? `${houseTag(J.classLabel(C(), e, win.form), win.form)} ${esc(win.name)}` : '–'}</td><td>${res ? 'v' + res.version : '–'}</td><td>${res ? `${sourceIcon(res.source)} ${esc(res.source)}` : '–'}</td></tr>`;
         }).join('')}</tbody></table></div></section>`;
   }
 
@@ -207,6 +220,7 @@ window.SD = window.SD || {};
       });
       return;
     }
+    if (J.isLeague(ev)) { openLeague(ev, res); return; }
     const sc = SD.hqdb.scoring();
     const rk = J.rank(ev.kind, J.rowsOf(res));
     const rc = J.recordCheck(ev.kind, rk, C().records[ev.id]);
@@ -251,9 +265,25 @@ window.SD = window.SD || {};
     });
   }
 
+  // Captain's Ball: the league table, house points and every match, like page 2 of the paper sheet.
+  function openLeague(ev, res) {
+    const lt = J.leagueTable(C(), J.rowsOf(res));
+    const teams = J.leagueOf(C()).teams;
+    modal({
+      icon: 'events', wide: true, eyebrow: `${stationName(ev.station)} · v${res.version} · ${esc(res.device)} · ${clock(res.receivedAt)}`, title: ev.title,
+      body: `${lt.tie ? '<div class="note warn"><b>Houses are tied on league points.</b> The organiser decides the order: press Correct and choose it under the table.</div>' : ''}
+        ${SD.league.tableHtml(C(), J.rowsOf(res), null).replace(/<select data-order[\s\S]*?<\/select>/g, '').replace(/<button type="button" class="btn ghost sm" data-order-clear>Clear<\/button>/, '')}
+        <h4 class="sub-h">Matches (${lt.matches.length})</h4>
+        <div class="table-wrap"><table class="data compact"><thead><tr><th>#</th><th>Team A</th><th>Team B</th><th>Result</th><th>No-show</th></tr></thead><tbody>
+        ${lt.matches.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(teams[x.a - 1] || '?')}</td><td>${esc(teams[x.b - 1] || '?')}</td><td>${esc(J.RESULT_TEXT[x.result] || '–')}</td><td>${x.ns ? esc(['', 'A', 'B', 'Both'][x.ns]) : ''}</td></tr>`).join('')}</tbody></table></div>`,
+      actions: [{ label: 'Close' }, { label: 'Correct these matches', icon: 'edit', kind: 'primary', onClick: () => { openEditor(ev); return true; } }],
+    });
+  }
+
   // HQ corrections and typing in results from paper/photos: the same table the stations use.
   function openEditor(ev) {
     const res = R()[ev.id];
+    if (J.isLeague(ev)) { openLeagueEditor(ev, res); return; }
     let draft = res ? SD.entry.draftFrom(C(), ev, res) : SD.entry.blankDraft(C(), ev);
     const m = modal({
       icon: 'edit', xwide: true, sticky: true, noFocus: true, eyebrow: res ? `Correcting v${res.version} · saves as v${res.version + 1}` : 'Typing in results at HQ', title: ev.title,
@@ -268,6 +298,23 @@ window.SD = window.SD || {};
     };
     SD.entry.bind(box, { config: C(), event: ev, getDraft: () => draft, setDraft: (d) => { draft = d; }, onChange: refresh });
     refresh();
+  }
+  function openLeagueEditor(ev, res) {
+    let draft = res ? SD.league.draftFrom(C(), res) : SD.league.blankDraft();
+    const m = modal({
+      icon: 'edit', xwide: true, sticky: true, noFocus: true, eyebrow: res ? `Correcting v${res.version} · saves as v${res.version + 1}` : 'Typing in matches at HQ', title: ev.title,
+      body: `<div id="hq-league-box">${SD.league.render(C(), ev, draft)}</div>`,
+      actions: [{ label: 'Cancel' }, { label: res ? `Save as v${res.version + 1}` : 'Save matches', kind: 'primary', onClick: () => {
+        const rows = SD.league.rows(C(), draft);
+        const v = J.validateLeague(C(), rows);
+        if (v.errors.length) { toast(v.errors[0], 'bad'); return true; }
+        const r = SD.hqdb.saveFromHQ(ev, rows, []);
+        SD.ui.closeModal();
+        toast(`${ev.title}: ${J.OUTCOME_TEXT[r.outcome]}`);
+        return true;
+      } }],
+    });
+    SD.league.bind(m.querySelector('#hq-league-box'), { config: C(), event: ev, getDraft: () => draft, setDraft: (d) => { draft = d; }, onChange: () => {} });
   }
   function saveEditor(ev, draft) {
     const rows = SD.entry.rows(C(), ev, draft);
@@ -364,6 +411,7 @@ window.SD = window.SD || {};
     const conflicts = res.filter((r) => r.conflict);
     const flagged = res.filter((r) => J.payloadsOf(r).some((p) => J.warningFlags(p.flags).length));
     const toConfirm = J.recordsBroken(C(), R()).filter((b) => !b.confirmed);
+    const leagueTies = C().events.filter((e) => J.isLeague(e) && R()[e.id] && J.leagueTable(C(), J.rowsOf(R()[e.id])).tie);
     const badLogins = s.cloudLog.filter((l) => l.source === 'Login' && l.outcome !== 'signed-in' && Date.now() - l.at < 3600000);
     const rejected = s.db.log.concat(s.cloudLog).filter((l) => l.outcome === 'rejected');
     const names = {};
@@ -371,7 +419,7 @@ window.SD = window.SD || {};
     const clashes = Object.keys(names).filter((n) => names[n].length > 1);
     const oldSetup = s.devices.filter((d) => d.checkedIn && d.configVersion && d.configVersion !== C().version);
     const unknown = res.filter((r) => !J.eventOf(C(), r.eventId));
-    return { awaiting, conflicts, flagged, rejected, clashes, oldSetup, unknown, toConfirm, badLogins, total: awaiting.length + conflicts.length + flagged.length + rejected.length + clashes.length + oldSetup.length + unknown.length + toConfirm.length };
+    return { awaiting, conflicts, flagged, rejected, clashes, oldSetup, unknown, toConfirm, badLogins, leagueTies, total: awaiting.length + conflicts.length + flagged.length + rejected.length + clashes.length + oldSetup.length + unknown.length + toConfirm.length + leagueTies.length };
   }
   function review() {
     const r = reviewCounts();
@@ -381,6 +429,7 @@ window.SD = window.SD || {};
     return `${head('Review', 'Stage 3: check nothing is missing, damaged or disputed before the points are announced.')}
       ${C().date ? '' : '<div class="note warn">No event date is set, so the site cannot tell which events are late. Add "Event date" (like 2027-05-24) on the Settings tab of the Google Sheet and load the setup again.</div>'}
       <div class="checks">
+        ${box('warn', 'Captain\'s Ball: tied houses to order', r.leagueTies.map((e) => `<li>${evLink(e.id)} <span class="muted">the organiser decides: open it › Correct › choose the order</span></li>`).join(''), 'No ties.', r.leagueTies.length)}
         ${box('gold', 'Records to confirm', r.toConfirm.map((b) => `<li>${evLink(b.event.id)} <span class="muted">${esc(b.row.name)} · ${J.formatMark(b.event.kind, b.row.best)}</span></li>`).join(''), 'No unconfirmed records.', r.toConfirm.length)}
         ${box('warn', 'Events awaiting results', r.awaiting.map((e) => `<li>${evLink(e.id)} <span class="muted">${esc(stationName(e.station))} · due ${esc(e.time)}</span></li>`).join(''), 'Every finished event is in.', r.awaiting.length)}
         ${box('warn', 'Conflicts to check', r.conflicts.map((x) => `<li>${evLink(x.eventId)}</li>`).join(''), 'No two devices disagree.', r.conflicts.length)}
@@ -442,7 +491,7 @@ window.SD = window.SD || {};
     const broken = {};
     J.recordsBroken(C(), R()).forEach((b) => { broken[b.event.id] = b; });
     const nb = Object.keys(broken).length;
-    const evs = C().events.slice().sort((a, b) => a.sportName.localeCompare(b.sportName) || Number(a.year) - Number(b.year) || a.gender.localeCompare(b.gender)).filter((e) => !ui.recBroken || broken[e.id]);
+    const evs = C().events.filter((e) => !J.isLeague(e)).sort((a, b) => a.sportName.localeCompare(b.sportName) || Number(a.year) - Number(b.year) || a.gender.localeCompare(b.gender)).filter((e) => !ui.recBroken || broken[e.id]);
     return `${head('Records', `${Object.keys(C().records).length} school records are built into every device, so a broken record is spotted the moment results are saved, even offline. A new record only replaces the old one once someone presses <b>Confirm</b> (on the iPad, in the Sheet or here).`,
       `<div class="seg"><button class="${ui.recBroken ? '' : 'on'}" data-rec="all">All events</button><button class="${ui.recBroken ? 'on' : ''}" data-rec="broken">Broken today (${nb})</button></div>`)}
       <section class="card flush"><div class="table-wrap"><table class="data rows-click"><thead><tr><th>Event</th><th class="num">Record</th><th>Holder</th><th class="num">Set</th><th>Today</th></tr></thead><tbody>
@@ -463,8 +512,8 @@ window.SD = window.SD || {};
       <div class="scoring">
         <section class="card">
           <div class="card-h"><h3>Method</h3></div>
-          <label class="radio-card ${sc.mode === 'entrants' ? 'on' : ''}"><input type="radio" name="sc-mode" value="entrants" ${sc.mode === 'entrants' ? 'checked' : ''}><div><b>Entrants minus place, plus 1</b><span>Last year's method. With 12 finishers, 1st gets 12 and 12th gets 1.</span></div></label>
-          <label class="radio-card ${sc.mode === 'table' ? 'on' : ''}"><input type="radio" name="sc-mode" value="table" ${sc.mode === 'table' ? 'checked' : ''}><div><b>Fixed points table</b><span>The same points for each place in every event.</span></div></label>
+          <label class="radio-card ${sc.mode === 'entrants' ? 'on' : ''}"><input type="radio" name="sc-mode" value="entrants" ${sc.mode === 'entrants' ? 'checked' : ''}><div><b>Entrants minus place, plus 1</b><span>Older method. With 12 finishers, 1st gets 12 and 12th gets 1.</span></div></label>
+          <label class="radio-card ${sc.mode === 'table' ? 'on' : ''}"><input type="radio" name="sc-mode" value="table" ${sc.mode === 'table' ? 'checked' : ''}><div><b>Points table (results sheets)</b><span>1st 8 · 2nd 7 · 3rd 6 · 4th 5 · 5th 4 · 6th 3 · 7th 2 · 8th 1, 9th and below 0. Captain's Ball scores separately: 40 / 30 / 20 / 10 by house.</span></div></label>
         </section>
         <section class="card ${sc.mode === 'table' ? '' : 'is-muted'}">
           <div class="card-h"><h3>Points table</h3><button class="btn ghost sm" data-act="sc-reset">Reset</button></div>
@@ -494,10 +543,21 @@ window.SD = window.SD || {};
           ${s.lastError ? `<div class="note warn">${esc(s.lastError)}</div>` : SD.cloud.canSend() ? `<p class="muted sm">Last synced ${clock(s.lastPull)}${s.queue.length ? ` · ${s.queue.length} files waiting to upload` : ''}.</p>` : ''}
           <p class="muted sm">Logins: user IDs and passwords are in <code>private/Sports-Day-logins.md</code> on the laptop that built the site. In Apps Script: <code>showLogins</code>, <code>signOutEveryone</code>, <code>resetAllPasswords</code>.</p>
         </section>
-        <section class="card">
-          <div class="card-h"><h3>2 · Connect each device</h3></div>
+        <section class="card span2 switch-card">
+          <div class="card-h"><h3>Results switch</h3>${resultsChip()}</div>
+          <p class="muted sm">The Google Sheet stays connected all day. <b>Pause</b> or <b>Stop</b> freezes the results: nothing new is written, everything stays visible here and in the Sheet, and devices keep what they save and send it by themselves when you go live again. Stop also closes check-in. Neither erases anything.</p>
+          <div class="seg switch">${['live', 'paused', 'stopped'].map((k) => `<button class="${SD.cloud.state() === k ? 'on' : ''}" data-state="${k}">${icon(k === 'live' ? 'wifi' : 'lock')}${k === 'live' ? 'Live' : k === 'paused' ? 'Pause' : 'Stop'}</button>`).join('')}</div>
+          <div class="demo-row"><button class="btn ghost danger" data-act="end-event">${icon('alert')}Erase all results…</button><span class="muted sm">Separate from Pause and Stop. Asks you to confirm and download a backup first.</span></div>
+        </section>
+        <section class="card span2">
+          <div class="card-h"><h3>2 · Station QR codes</h3><button class="btn ghost sm" data-act="print-qr">${icon('qr')}Print all</button></div>
+          <p class="muted sm">Each station has its own QR code. The teacher opens the iPad's <b>Camera</b>, points it at their station's code and taps the link: the iPad signs in, names itself and checks in to that station. Nothing to type. The codes never change (unless someone runs <code>newStationQRCodes</code> in Apps Script). Print them or show them from this page.</p>
+          ${stationQrGrid()}
+          <details class="paste"><summary>Other ways in</summary>
+          ${!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? `<div class="qr-wrap join-wrap"><div class="qr-box">${SD.ui.qrSvg(location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html')}<div class="qr-cap">Data entry</div></div><div class="qr-side"><p><b>General data-entry link:</b> teachers sign in with the <code>results</code> login and choose their station.</p><button class="btn ghost sm" data-act="copy-join">${icon('copy')}Copy link</button></div></div>` : ''}
           ${!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? `<div class="qr-wrap join-wrap"><div class="qr-box">${SD.ui.qrSvg(location.origin + location.pathname.replace(/[^/]*$/, '') + 'entry.html')}<div class="qr-cap">Data entry</div></div><div class="qr-side"><p><b>Teachers:</b> open the Camera, point it at this code, tap the link. Name the device, then sign in with their own user ID and password. They are checked in to their station straight away.</p><p class="muted sm">The link holds no password. Keep the Safari tab open all day: once loaded, it works with no connection.</p><button class="btn ghost sm" data-act="copy-join">${icon('copy')}Copy link</button></div></div>` : '<p class="muted sm">Open this dashboard on its https address to show the data-entry QR code.</p>'}
           ${cs.token ? `<details class="paste"><summary>Native iPad app (TestFlight) setup code</summary><div class="qr-wrap"><div class="qr-box">${SD.ui.qrSvg(SD.cloud.setupText())}<div class="qr-cap">HQ setup code</div></div><div class="qr-side"><p>On each iPad app: <b>Settings</b> (admin PIN) › <b>Scan the HQ setup QR code</b>, then <b>Download setup from HQ</b>.</p><p class="muted sm"><b>This code contains the HQ access code.</b> Never post it or leave it on screen.</p><button class="btn ghost sm" data-act="copy-setup">${icon('copy')}Copy setup text</button></div></div></details>` : ''}
+          </details>
         </section>
         <section class="card span2">
           <div class="card-h"><h3>3 · Setup data (names, events, records)</h3><span class="chip">${esc(c.version)}</span></div>
@@ -529,6 +589,50 @@ window.SD = window.SD || {};
         </section>
       </div>`;
   }
+  function resultsChip() {
+    const rs = SD.cloud.state();
+    return rs === 'live' ? '<span class="chip ok">Live</span>' : `<span class="chip ${rs === 'stopped' ? 'bad' : 'warn'}">${rs === 'stopped' ? 'Stopped' : 'Paused'} · frozen</span>`;
+  }
+  function stationQrGrid() {
+    const keys = SD.hqdb.state.stationKeys || {};
+    if (!Object.keys(keys).length) return `<div class="note info">The QR codes come from the Google Sheet. <button class="btn ghost sm" data-act="load-qr">${icon('refresh')}Load station QR codes</button> <span class="muted sm">(needs the newest Code.gs deployed)</span></div>`;
+    return `<div class="qr-grid">${C().stations.map((st) => { const link = SD.hqdb.stationLink(st.id); return `<button class="qr-tile" data-station-qr="${esc(st.id)}">${link ? SD.ui.qrSvg(link) : '<div class="qr-missing">No code yet</div>'}<b>${esc(st.name)}</b><span>${esc(st.teacher)}</span></button>`; }).join('')}</div>`;
+  }
+  async function showStationQR(id) {
+    const st = C().stations.find((x) => x.id === id);
+    if (!st) return;
+    if (!SD.hqdb.stationLink(id)) { try { await SD.hqdb.loadStationLinks(); } catch (e) { toast('Could not load the QR codes: ' + e.message, 'bad'); return; } }
+    const link = SD.hqdb.stationLink(id);
+    if (!link) { toast('No QR code for this station yet. Load the setup from the Google Sheet, then try again.', 'bad'); return; }
+    const ci = SD.hqdb.state.checkins[id];
+    modal({
+      icon: 'qr', wide: true, eyebrow: st.teacher, title: st.name,
+      body: `<div class="qr-wrap station-qr"><div class="qr-box big">${SD.ui.qrSvg(link)}</div><div class="qr-side">
+        <ol class="steps"><li>Open the iPad's <b>Camera</b>.</li><li>Point it at this code and tap the link.</li><li>That's it: the iPad signs in, names itself and checks in to <b>${esc(st.name)}</b>.</li></ol>
+        <p class="muted sm">Keep the Safari tab open all day. It works offline once loaded. This code never changes.</p>
+        ${ci ? `<div class="note info">Checked in now on <b>${esc(ci.device)}</b> since ${clock(ci.since)}. Another iPad can only take over after <b>Release</b>.</div>` : ''}
+      </div></div>`,
+      actions: [...(ci ? [{ label: 'Release station', icon: 'lock', onClick: () => { SD.hqdb.releaseStation(id).then(() => toast('Station released'), (e) => toast(e.message, 'bad')); } }] : []), { label: 'Copy link', icon: 'copy', onClick: () => { SD.ui.copyText(link); return true; } }, { label: 'Done', kind: 'primary' }],
+    });
+  }
+  async function printStationQRs() {
+    if (!Object.keys(SD.hqdb.state.stationKeys || {}).length) { try { await SD.hqdb.loadStationLinks(); } catch (e) { toast('Could not load the QR codes: ' + e.message, 'bad'); return; } }
+    let sheet = document.getElementById('qr-print');
+    if (!sheet) { sheet = document.createElement('div'); sheet.id = 'qr-print'; document.body.appendChild(sheet); }
+    sheet.innerHTML = C().stations.map((st) => `<div class="qp-card"><div class="qp-qr">${SD.ui.qrSvg(SD.hqdb.stationLink(st.id))}</div><div class="qp-text"><div class="qp-k">${esc(C().title)} · Station QR</div><b>${esc(st.name)}</b><span>${esc(st.teacher)}</span><p>iPad Camera → point at the code → tap the link. Signs in and checks in by itself.</p></div></div>`).join('');
+    document.body.classList.add('print-qr');
+    setTimeout(() => { window.print(); setTimeout(() => document.body.classList.remove('print-qr'), 500); }, 100);
+  }
+  function setResultsState(k) {
+    if (k === SD.cloud.state()) return;
+    const go = async () => { try { await SD.hqdb.setResultsState(k); toast(k === 'live' ? 'Results are live again. Devices send what they kept.' : `Results ${k}. Nothing was erased.`); render(); } catch (e) { toast(e.message, 'bad'); } };
+    if (k === 'live') { go(); return; }
+    modal({
+      tone: 'warn', icon: 'lock', title: k === 'paused' ? 'Pause results?' : 'Stop results entry?',
+      body: `<p>${k === 'paused' ? 'New results are held on the devices and in this dashboard\'s queue, and sent by themselves when you press <b>Live</b>.' : 'Stations cannot check in or send results until you press <b>Live</b>. Anything they save stays on the device.'}</p><p><b>Nothing is erased.</b> All results stay visible here and in the Google Sheet.</p>`,
+      actions: [{ label: 'Cancel' }, { label: k === 'paused' ? 'Pause' : 'Stop', kind: 'primary', onClick: go }],
+    });
+  }
   function showConfigResult(res, source) {
     const ok = !res.errors.length;
     modal({
@@ -557,7 +661,7 @@ window.SD = window.SD || {};
     const checkedIn = Object.keys(s.checkins).length;
     if (checkedIn) warn.push(checkedIn + ' iPads are still checked in.');
     modal({
-      tone: 'bad', icon: 'alert', eyebrow: 'Danger', title: 'End the event?', wide: true,
+      tone: 'bad', icon: 'alert', eyebrow: 'Danger', title: 'Erase all results?', wide: true,
       body: `<p>This deletes <b>all ${n} results</b>${SD.cloud.configured() ? ', the Log, and every check-in from the Google Sheet' : ' stored on this computer'}, so a new event can start. Names, events and records (the setup) are kept.</p>
         ${warn.length ? `<div class="note warn"><b>Before you end it</b>${list(warn)}</div>` : '<div class="note ok"><b>Everything is exported and backed up.</b></div>'}
         <div class="note info"><b>Also do this on every iPad</b>Settings › End event on this iPad. Otherwise any unsent files on an iPad will arrive in the next event.</div>
@@ -609,6 +713,10 @@ window.SD = window.SD || {};
       if (tab) { ui.evTab = tab.dataset.tab; render(); return; }
       const rec = t.closest('[data-rec]');
       if (rec) { ui.recBroken = rec.dataset.rec === 'broken'; render(); return; }
+      const sq = t.closest('[data-station-qr]');
+      if (sq) { showStationQR(sq.dataset.stationQr); return; }
+      const stt = t.closest('[data-state]');
+      if (stt) { setResultsState(stt.dataset.state); return; }
       const rel = t.closest('[data-release]');
       if (rel) {
         try { await SD.hqdb.releaseStation(rel.dataset.release); toast('Station released'); } catch (err) { toast(err.message, 'bad'); }
@@ -620,6 +728,8 @@ window.SD = window.SD || {};
       const sc = SD.hqdb.scoring();
       try {
         if (act === 'end-event') { endEvent(); return; }
+        if (act === 'print-qr') { printStationQRs(); return; }
+        if (act === 'load-qr') { await SD.hqdb.loadStationLinks(); toast('Station QR codes loaded'); render(); return; }
         if (act === 'x-master' || act === 'x-backup') { SD.hqdb.state[act === 'x-master' ? 'lastExportAt' : 'lastBackupAt'] = Date.now(); SD.hqdb.save(); }
         if (act === 'pull') { await SD.hqdb.pull(); toast(SD.hqdb.state.lastError || 'Up to date'); }
         if (act === 'camera') {

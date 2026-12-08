@@ -17,6 +17,7 @@
   var GENDERS = [
     { id: 'girls', label: 'Girls', csv: 'Female' },
     { id: 'boys', label: 'Boys', csv: 'Male' },
+    { id: 'mixed', label: 'Mixed', csv: 'Mixed' },
   ];
   var DEFAULT_HOUSES = [
     { id: 'F', name: 'Fihri', color: '#2e8b57' },
@@ -33,7 +34,8 @@
     { id: '11', label: 'Year 11', short: 'Y11', cls: '11', csv: '11' },
     { id: '12', label: 'Years 12–13', short: 'Y12–13', cls: '12/13', csv: 'Sixth Form' },
   ];
-  var DEFAULT_TABLE = [10, 8, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1];
+  // Points per place, as printed on the results sheets: 1st 8 · 2nd 7 · 3rd 6 · 4th 5 · 5th 4 · 6th 3 · 7th 2 · 8th 1.
+  var DEFAULT_TABLE = [8, 7, 6, 5, 4, 3, 2, 1];
   var FIELD_WORDS = ['jump', 'javelin', 'shot', 'discus', 'throw', 'hammer', 'vault'];
 
   /* ------------------------------------------------------------------ hashing */
@@ -162,12 +164,103 @@
   }
   function recordConfirmed(e, rc) { return !!rc && confirmedRecordValues(e).indexOf(rc.row.best) >= 0; }
   function warningFlags(flags) { return (flags || []).filter(function (f) { return !isRecordFlag(f); }); }
+
+  /* ------------------------------------------------------------------ league (Captain's Ball) */
+  // A league event is a log of matches between form-group teams instead of marks, scored like the paper
+  // Captain's Ball sheets: team points Win 4 · Draw 2 · Played loss 1 · No-show 0, house total = its teams'
+  // points, then Sports Day points 1st 40 · 2nd 30 · 3rd 20 · 4th 10 by house total.
+  // Each match is one result row: form "M<n>", m = [team A, team B, result, no-show] with teams numbered from 1
+  // in the setup's team list, result 1 = A win · 2 = draw · 3 = B win, no-show 1 = A · 2 = B · 3 = both.
+  // A team that turns up when the other does not gets the win (walkover). An optional "ORDER" row holds the
+  // organiser's order for houses tied on points (house numbers from 1, in the setup's house order).
+  var DEFAULT_LEAGUE = {
+    teams: ['12G1/13G1', '12G2/12G3/13G2', '12S1/13S1', '12S2/13S2', '12F1/13F1', '12F2/13F2', '12M1/13M1', '12M2/13M2'],
+    match: [4, 2, 1, 0], final: [40, 30, 20, 10],
+  };
+  var RESULT_TEXT = ['', 'A win', 'Draw', 'B win'];
+  function numList(raw, fallback) {
+    var n = String(raw || '').split(/[,;\s]+/).map(Number).filter(function (x) { return isFinite(x) && x >= 0; });
+    return n.length ? n : fallback.slice();
+  }
+  function isLeague(ev) { return !!ev && ev.kind === 'league'; }
+  function leagueOf(config) { return (config && config.league) || DEFAULT_LEAGUE; }
+  function teamHouse(config, label) { var m = /[A-Za-z]/.exec(String(label || '')); return houseOf(config, m ? m[0] : ''); }
+  function leagueMatches(rows) {
+    return (rows || []).filter(function (r) { return /^M\d+$/.test(r.form); }).map(function (r) {
+      var n = function (i) { return isNum(r.m[i]) ? r.m[i] : 0; };
+      return { n: Number(r.form.slice(1)), a: n(0), b: n(1), result: n(2), ns: n(3) };
+    }).filter(function (x) { return x.a || x.b || x.result || x.ns; }).sort(function (x, y) { return x.n - y.n; });
+  }
+  function leagueOrder(rows) { var r = (rows || []).filter(function (x) { return x.form === 'ORDER'; })[0]; return r ? r.m.filter(isNum) : []; }
+  function leagueRows(matches, order) {
+    var rows = matches.map(function (x, i) { return { form: 'M' + (i + 1), status: 'Main', student: null, name: '', m: [x.a || 0, x.b || 0, x.result || 0, x.ns || 0] }; });
+    if (order && order.length) rows.push({ form: 'ORDER', status: 'Main', student: null, name: '', m: order.slice() });
+    return rows;
+  }
+  function leagueTable(config, rows) {
+    var L = leagueOf(config);
+    var T = L.teams.map(function (t, i) { return { n: i + 1, team: t, house: teamHouse(config, t).id, P: 0, W: 0, D: 0, L: 0, NS: 0, PTS: 0, place: null }; });
+    var played = 0;
+    leagueMatches(rows).forEach(function (x) {
+      var A = T[x.a - 1], B = T[x.b - 1];
+      if (!A || !B || A === B) return;
+      var nsA = x.ns & 1, nsB = x.ns & 2;
+      if (nsA || nsB) {
+        if (nsA) A.NS++;
+        if (nsB) B.NS++;
+        if (nsA && !nsB) B.W++;
+        if (nsB && !nsA) A.W++;
+        played++;
+        return;
+      }
+      if (x.result === 1) { A.W++; B.L++; } else if (x.result === 2) { A.D++; B.D++; } else if (x.result === 3) { B.W++; A.L++; } else return;
+      played++;
+    });
+    var mp = L.match;
+    T.forEach(function (t) { t.P = t.W + t.D + t.L; t.PTS = t.W * (mp[0] || 0) + t.D * (mp[1] || 0) + t.L * (mp[2] || 0) + t.NS * (mp[3] || 0); });
+    var byPts = T.filter(function (t) { return t.P || t.NS; }).sort(function (a, b) { return b.PTS - a.PTS || a.n - b.n; });
+    byPts.forEach(function (t, i) { t.place = i > 0 && byPts[i - 1].PTS === t.PTS ? byPts[i - 1].place : i + 1; });
+    var H = config.houses.map(function (h) { return { house: h.id, name: h.name, total: 0, place: null, points: 0 }; });
+    T.forEach(function (t) { H.forEach(function (h) { if (h.house === t.house) h.total += t.PTS; }); });
+    var order = leagueOrder(rows).map(function (i) { return config.houses[i - 1] ? config.houses[i - 1].id : null; }).filter(Boolean);
+    var pos = function (id) { var i = order.indexOf(id); return i < 0 ? 99 : i; };
+    var sorted = H.slice().sort(function (a, b) { return b.total - a.total || pos(a.house) - pos(b.house); });
+    var tie = false;
+    sorted.forEach(function (h, i) {
+      var prev = sorted[i - 1];
+      var tied = prev && prev.total === h.total;
+      var settled = tied && pos(prev.house) < 99 && pos(h.house) < 99;
+      if (tied && !settled) { h.place = prev.place; tie = true; } else h.place = i + 1;
+      h.points = played ? Number(L.final[h.place - 1]) || 0 : 0;
+    });
+    return { teams: T, houses: sorted, played: played, tie: tie && played > 0, matches: leagueMatches(rows) };
+  }
+  function validateLeague(config, rows) {
+    var teams = leagueOf(config).teams;
+    var errors = [];
+    var warnings = [];
+    var ms = leagueMatches(rows);
+    if (!ms.length) errors.push('Add at least one match.');
+    ms.forEach(function (x, i) {
+      var L = 'Match ' + (i + 1);
+      if (!x.a || !x.b) { errors.push(L + ': choose both teams.'); return; }
+      if (x.a === x.b) { errors.push(L + ': a team cannot play itself.'); return; }
+      var ta = teams[x.a - 1] || '?', tb = teams[x.b - 1] || '?';
+      if (teamHouse(config, ta).id === teamHouse(config, tb).id) errors.push(L + ': ' + ta + ' and ' + tb + ' are the same house. Same-house fixtures are not allowed.');
+      var nsA = x.ns & 1, nsB = x.ns & 2;
+      if (!x.ns && !x.result) errors.push(L + ': tick A win, Draw or B win.');
+      if (nsA && !nsB && (x.result === 1 || x.result === 2)) errors.push(L + ': ' + ta + ' did not turn up, so it cannot win or draw.');
+      if (nsB && !nsA && (x.result === 3 || x.result === 2)) errors.push(L + ': ' + tb + ' did not turn up, so it cannot win or draw.');
+    });
+    if (!errors.length && leagueTable(config, rows).tie) warnings.push('Houses are tied on league points. The organiser decides their order: choose it under the table.');
+    return { errors: errors, warnings: warnings };
+  }
   function pointsFor(place, entrants, scoring) {
     if (!place) return 0;
     var sc = scoring || { mode: 'entrants', table: DEFAULT_TABLE };
     if (sc.mode === 'table') {
       var t = sc.table && sc.table.length ? sc.table : DEFAULT_TABLE;
-      return Number(t[Math.min(place, t.length) - 1]) || 0;
+      return place > t.length ? 0 : Number(t[place - 1]) || 0; // 9th and below score nothing
     }
     return Math.max(0, entrants - place + 1);
   }
@@ -528,6 +621,16 @@
   // One CSV row per form, in last year's column order plus the fields HQ needs to merge safely.
   function payloadCsvRows(config, p, scoring) {
     var ev = eventOf(config, p.eventId) || fallbackEvent(p.eventId);
+    if (isLeague(ev)) {
+      var lt = leagueTable(config, rowsOf(p));
+      var ly = yearOf(config, ev.year);
+      var lg = GENDERS.filter(function (x) { return x.id === ev.gender; })[0];
+      return lt.teams.map(function (t) {
+        return [t.team, ly.csv, t.team, lg ? lg.csv : '', ev.sportName, 'P' + t.P + ' W' + t.W + ' D' + t.D + ' L' + t.L + ' NS' + t.NS + ' · ' + t.PTS + ' league pts',
+          '', '', '', '', '', t.place || '', '', '', houseOf(config, t.house).name,
+          p.eventId, p.version, p.device, p.teacher, localStamp(p.savedAt), p.savedAt, '', p.hash];
+      });
+    }
     var rk = rank(ev.kind, rowsOf(p));
     var field = ev.kind === 'field';
     var y = yearOf(config, ev.year);
@@ -643,6 +746,7 @@
     var s = norm(v);
     if (['f', 'female', 'girl', 'girls', 'g', 'w', 'women'].indexOf(s) >= 0) return 'girls';
     if (['m', 'male', 'boy', 'boys', 'b', 'men'].indexOf(s) >= 0) return 'boys';
+    if (['mixed', 'mix', 'x', 'open', 'all', 'coed'].indexOf(s) >= 0) return 'mixed';
     return null;
   }
   function normTime(v) {
@@ -673,7 +777,7 @@
     });
     var forms = settings.forms ? settings.forms.split(/[,;\s]+/).filter(Boolean).map(function (f) { return f.toUpperCase(); }) : DEFAULT_FORMS.slice();
     var tableNums = (settings.pointstable || DEFAULT_TABLE.join(',')).split(/[,;\s]+/).map(Number).filter(function (n) { return isFinite(n) && n >= 0; });
-    var scoring = { mode: /table|fixed/i.test(settings.scoringmethod || '') ? 'table' : 'entrants', table: tableNums.length ? tableNums : DEFAULT_TABLE.slice() };
+    var scoring = { mode: /entrant/i.test(settings.scoringmethod || '') ? 'entrants' : 'table', table: tableNums.length ? tableNums : DEFAULT_TABLE.slice() };
     // "students" = trials: an open list of students per event. "forms" = Sports Day: one row per form.
     var rowMode = /student|open|trial/i.test(settings.rows || '') ? 'students' : 'forms';
 
@@ -709,7 +813,7 @@
       if (stRes.bad) { errors.push(line + ': station "' + stRes.bad + '" is not on the Stations tab.'); return; }
       station = stRes.value;
       var typed = norm(et.get(r, ['Type', 'Kind']));
-      var kind = typed === 'field' || typed === 'track' ? typed : guessKind(sportName);
+      var kind = typed === 'field' || typed === 'track' || typed === 'league' ? typed : /captain|league/i.test(sportName) ? 'league' : guessKind(sportName);
       var id = et.get(r, ['Event ID', 'ID']) || eventIdFor(year, gender, sportName);
       if (eventIds[id]) { errors.push(line + ': event "' + id + '" is listed twice.'); return; }
       eventIds[id] = true;
@@ -786,7 +890,7 @@
       entries[eid][form] = { main: main ? main.id : null, mainName: main ? main.name : '', reserve: reserve ? reserve.id : null, reserveName: reserve ? reserve.name : '' };
     });
     if (unresolved) warnings.push('Entries: ' + unresolved + ' names did not match the Students tab. They will still show on the iPads as typed.');
-    var noEntries = events.filter(function (e) { return !entries[e.id]; }).length;
+    var noEntries = events.filter(function (e) { return e.kind !== 'league' && !entries[e.id]; }).length;
     if (noEntries) warnings.push(noEntries + ' events have no entries yet. Teachers can still type names on the day.');
 
     var records = {};
@@ -806,6 +910,11 @@
       kind: 'jcsd-config', schema: SCHEMA, version: '', builtAt: 0,
       title: settings.title || 'Sports Day', date: /^\d{4}-\d{2}-\d{2}$/.test(settings.eventdate || '') ? settings.eventdate : '',
       adminPin: settings.adminpin || '2027',
+      league: {
+        teams: settings.leagueteams ? settings.leagueteams.split(/[,;\n]+/).map(function (x) { return cleanName(x).toUpperCase(); }).filter(Boolean) : DEFAULT_LEAGUE.teams.slice(),
+        match: numList(settings.leaguematchpoints, DEFAULT_LEAGUE.match),
+        final: numList(settings.leaguehousepoints, DEFAULT_LEAGUE.final),
+      },
       rowMode: rowMode, houses: DEFAULT_HOUSES, forms: forms, years: DEFAULT_YEARS, genders: GENDERS,
       stations: stations, events: events, students: students, entries: entries, records: records, scoring: scoring,
     };
@@ -862,7 +971,7 @@
     var n = 0;
     DEFAULT_YEARS.forEach(function (y) {
       DEFAULT_FORMS.forEach(function (f) {
-        GENDERS.forEach(function (g) {
+        GENDERS.slice(0, 2).forEach(function (g) {
           var list = [];
           for (var i = 0; i < 8; i++) {
             n++;
@@ -878,7 +987,7 @@
       var slot = 0;
       sports.filter(function (sp) { return sp[2] === stn[0]; }).forEach(function (sp) {
         DEFAULT_YEARS.filter(function (y) { return !sp[3] || sp[3].indexOf(y.id) >= 0; }).forEach(function (y) {
-          GENDERS.forEach(function (g) {
+          GENDERS.slice(0, 2).forEach(function (g) {
             var yi = DEFAULT_YEARS.indexOf(y);
             var mins = toMins(stn[4]) + slot * stn[5];
             slot++;
@@ -907,6 +1016,16 @@
   // Realistic marks for rehearsals and tests.
   function sampleRows(config, event, seed, breakRecord) {
     var r = rng(seed >>> 0);
+    if (isLeague(event)) {
+      var teams = leagueOf(config).teams, ms = [];
+      for (var t = 0; t < 40 && ms.length < 10; t++) {
+        var a = 1 + Math.floor(r() * teams.length), b = 1 + Math.floor(r() * teams.length);
+        if (a === b || teamHouse(config, teams[a - 1]).id === teamHouse(config, teams[b - 1]).id) continue;
+        var x = r();
+        ms.push(x < 0.06 ? { a: a, b: b, result: 3, ns: 1 } : { a: a, b: b, result: x < 0.45 ? 1 : x < 0.6 ? 2 : 3, ns: 0 });
+      }
+      return leagueRows(ms);
+    }
     var rec = config.records[event.id];
     var base = rec ? rec.value : event.kind === 'track' ? 3000 : 1000;
     var rows = config.forms.map(function (form, fi) {
@@ -963,6 +1082,16 @@
       var res = results[id];
       var ev = eventOf(config, id);
       if (!ev) return;
+      if (isLeague(ev)) {
+        leagueTable(config, rowsOf(res)).houses.forEach(function (h) {
+          if (totals[h.house] === undefined || !h.points) return;
+          totals[h.house] += h.points;
+          if (byYear[ev.year]) byYear[ev.year][h.house] += h.points;
+          var lk = h.house + '|' + ev.year + '|' + ev.sportName;
+          byYearSport[lk] = (byYearSport[lk] || 0) + h.points;
+        });
+        return;
+      }
       var rk = rank(ev.kind, rowsOf(res));
       rk.rows.forEach(function (r) {
         if (!r.place) return;
@@ -1008,6 +1137,14 @@
     config.events.forEach(function (e) {
       var res = results[e.id];
       if (!res) return;
+      if (isLeague(e)) {
+        var lt = leagueTable(config, rowsOf(res));
+        var lg = GENDERS.filter(function (x) { return x.id === e.gender; })[0];
+        if (lt.played) lt.houses.filter(function (h) { return h.place <= 3; }).forEach(function (h) {
+          rows.push([yearOf(config, e.year).csv, lg ? lg.csv : '', ['', 'Gold', 'Silver', 'Bronze'][h.place], e.sportName, h.name, '', h.name, h.total + ' league pts', '', lt.tie ? 'Tie: organiser to decide' : '']);
+        });
+        return;
+      }
       var rk = rank(e.kind, rowsOf(res));
       var rc = recordCheck(e.kind, rk, config.records[e.id]);
       var ok = recordConfirmed(res, rc);
@@ -1067,5 +1204,6 @@
     buildConfig: buildConfig, normYear: normYear, normGender: normGender, normTime: normTime, toMins: toMins, mockTables: mockTables, sampleRows: sampleRows, rng: rng,
     eventStart: eventStart, eventStatus: eventStatus, standings: standings, sportNames: sportNames, masterRows: masterRows, pointsRows: pointsRows, winnersRows: winnersRows,
     recordsBroken: recordsBroken, updatedRecordsRows: updatedRecordsRows,
+    DEFAULT_LEAGUE: DEFAULT_LEAGUE, RESULT_TEXT: RESULT_TEXT, isLeague: isLeague, leagueOf: leagueOf, teamHouse: teamHouse, leagueMatches: leagueMatches, leagueOrder: leagueOrder, leagueRows: leagueRows, leagueTable: leagueTable, validateLeague: validateLeague,
   };
 });

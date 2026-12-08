@@ -99,7 +99,12 @@ window.SD = window.SD || {};
     SD.onChange(() => { if (!busy() || mode === 'hq') rerender(); });
     rerender();
     // Pull from the Google Sheet every 15 seconds while HQ is open.
-    const tick = () => { if (SD.cloud.canSend() && mode === 'hq') SD.hqdb.pull(); };
+    const tick = () => {
+      if (!SD.cloud.canSend() || mode !== 'hq') return;
+      SD.hqdb.pull();
+      // The station QR codes never change: fetch them once and keep them on this computer.
+      if (!Object.keys(SD.hqdb.state.stationKeys || {}).length && !tick.qr) { tick.qr = true; SD.hqdb.loadStationLinks().catch(() => { tick.qr = false; }); }
+    };
     tick();
     setInterval(tick, 15000);
     setInterval(() => { if (!busy() && mode === 'hq' && SD.auth.ok('hq')) SD.hq.render(); }, 30000);
