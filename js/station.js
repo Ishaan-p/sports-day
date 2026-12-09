@@ -239,7 +239,7 @@ window.SD = window.SD || {};
       ${pickerHtml(ev)}
       <section class="st-entry" aria-label="Results entry">
         <div class="sheet-head">
-          <div class="sh-main"><div class="eyebrow">${esc(s.where || '')}${ev.time ? ' · ' + esc(ev.time) : ''} · ${isLg(ev) ? 'Match log · teams from different houses' : ev.kind === 'field' ? `Best of ${ev.attempts} · metres · X = foul` : 'Times like 13.20 or 4:26.00'}</div>
+          <div class="sh-main"><div class="eyebrow">${esc(s.where || '')}${ev.time ? ' · ' + esc(ev.time) : ''} · ${isLg(ev) ? 'Match log · teams from different houses' : ev.kind === 'field' ? `Best of ${ev.attempts} · metres . cm · X = foul` : 'Time: min : sec . 1/100'}</div>
             <h2>${esc(ev.title)}</h2>${recordLine(ev)}</div>
           <div class="file-state">${fileState(ev)}</div>
         </div>
@@ -305,6 +305,7 @@ window.SD = window.SD || {};
     const ev = curEv();
     const rows = rowsFor(ev, draftOf(ev));
     const v = isLg(ev) ? J.validateLeague(config(), rows) : J.validate(ev.kind, rows, config().records[ev.id], SD.entry.labelFor(config(), ev));
+    if (!isLg(ev)) { const c = SD.entry.check(config(), ev, draftOf(ev)); v.errors = c.errors.concat(v.errors); v.warnings = c.warnings.concat(v.warnings); }
     if (v.errors.length) { modal({ tone: 'bad', icon: 'alert', eyebrow: 'Not saved', title: 'Fix these before saving', body: list(v.errors), actions: [{ label: 'Go back and fix', kind: 'primary' }] }); return; }
     const f = st.files[ev.id];
     const warnFlags = v.warnings.map((w) => 'Saved despite warning: ' + w);

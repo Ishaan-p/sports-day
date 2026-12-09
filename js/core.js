@@ -14,6 +14,7 @@
   var US = '\u001f';
   var RS = '\u001e';
   var STATUSES = ['Main', 'Reserve', 'Saviour', 'None'];
+  var FLAGS = ['DNS', 'DNF', 'DQ'];
   var GENDERS = [
     { id: 'girls', label: 'Girls', csv: 'Female' },
     { id: 'boys', label: 'Boys', csv: 'Male' },
@@ -116,8 +117,215 @@
 
   /* ------------------------------------------------------------------ names */
   function cleanName(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  // "Maya Al Sayed" → first "Maya", surname "Al Sayed" (used when only a full name is known).
+  function splitName(s) {
+    var n = cleanName(s);
+    var i = n.indexOf(' ');
+    return i < 0 ? { first: n, last: '' } : { first: n.slice(0, i), last: n.slice(i + 1) };
+  }
+  // Surname and first name boxes → the one name stored in a result ("First Surname").
+  function joinName(first, last) { return cleanName(cleanName(first) + ' ' + cleanName(last)); }
   function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, ''); }
   function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  /* ------------------------------------------------------------------ the boxes on the paper sheets */
+  // Track: TIME min | sec | 1/100. Field: each attempt and BEST as metres | cm. High jump: bar heights across the
+  // top, and a mark per height for each student (O clear · XO · XXO · XXX · – pass). The website and the Google
+  // Sheet entry tabs both use these, so a box typed in either place means the same thing.
+  function markParts(kind, v) {
+    if (!isNum(v)) return kind === 'track' ? ['', '', ''] : ['', ''];
+    if (kind === 'track') {
+      var mins = Math.floor(v / 6000);
+      var rest = v - mins * 6000;
+      var secs = Math.floor(rest / 100);
+      return [mins ? String(mins) : '', mins ? pad2(secs) : String(secs), pad2(rest % 100)];
+    }
+    return [String(Math.floor(v / 100)), pad2(v % 100)];
+  }
+  // The boxes → the text parseMark reads ("1:02.78", "12.45", "4.12"); '' = empty, 'X' = foul, '?' = cannot be read.
+  // A single digit in the 1/100 or cm box means that many hundredths (12 · 5 → 12.05). "–" = no attempt (empty).
+  function partsMark(kind, parts) {
+    var t = parts.map(function (x) { return String(x == null ? '' : x).replace(/[–—−]/g, '-').trim(); });
+    if (kind === 'field' && t.some(function (x) { return /^x$/i.test(x); })) return 'X';
+    t = t.map(function (x) { return x === '-' ? '' : x; });
+    if (t.every(function (x) { return !x; })) return '';
+    if (t.some(function (x) { return x && !/^\d+$/.test(x); })) return '?';
+    if (kind === 'track') {
+      if (t[2].length > 2 || (t[0] && t[1].length > 2)) return '?';
+      var h = t[2] ? (t[2].length === 1 ? '0' + t[2] : t[2]) : '00';
+      return t[0] ? t[0] + ':' + (t[1] || '0').padStart(2, '0') + '.' + h : (t[1] || '0') + '.' + h;
+    }
+    if (t[1].length > 2) return '?';
+    return (t[0] || '0') + '.' + (t[1] ? (t[1].length === 1 ? '0' + t[1] : t[1]) : '00');
+  }
+  function isHighJump(ev) { return !!ev && ev.kind === 'field' && (ev.sport === 'highjump' || norm(ev.sportName) === 'highjump'); }
+  var HJ_COLUMNS = 10; // bar heights across the paper sheet
+  // One high jump box → 'O', 'XO', 'XXO', 'XXX', '-', 'X-', 'XX-', '' (empty) or null (cannot be read).
+  function hjMark(s) {
+    var t = String(s == null ? '' : s).toUpperCase().replace(/[–—−_]/g, '-').replace(/0/g, 'O').replace(/[\s.,]/g, '');
+    if (!t) return '';
+    return /^(X{0,2}O|XXX|X{0,2}-)$/.test(t) ? t : null;
+  }
+  // heights: centimetres (or null) per column; marks: one string per column. → best height cleared (cm),
+  // 'X' if the student jumped but cleared nothing, or null if nothing is written.
+  function hjBest(heights, marks) {
+    var best = null, any = false;
+    for (var i = 0; i < marks.length; i++) {
+      var m = hjMark(marks[i]);
+      if (!m) continue;
+      any = true;
+      if (m.indexOf('O') >= 0 && isNum(heights[i]) && (best === null || heights[i] > best)) best = heights[i];
+    }
+    return best !== null ? best : any ? 'X' : null;
+  }
+  // The bar heights and marks kept with a result row: [[cm, 'XO'], ...] for every box with a mark in it.
+  function hjPairs(heights, marks) {
+    var out = [];
+    for (var i = 0; i < marks.length; i++) { var m = hjMark(marks[i]); if (m && isNum(heights[i])) out.push([heights[i], m]); }
+    return out;
+  }
+  function cleanHj(hj) {
+    if (!Array.isArray(hj)) return null;
+    var out = hj.filter(function (p) { return Array.isArray(p) && isNum(p[0]) && p[0] > 0 && hjMark(p[1]); }).map(function (p) { return [Math.round(p[0]), hjMark(p[1])]; });
+    return out.length ? out : null;
+  }
+  // Mistakes in a high jump grid. heightText: what is typed above each column.
+  function hjProblems(heightText, rowsMarks, labels) {
+    var errors = [], warnings = [];
+    var hs = heightText.map(function (h) { return String(h == null ? '' : h).trim() ? parseMark('field', h) : null; });
+    var prev = null;
+    hs.forEach(function (h, i) {
+      if (h === null) return;
+      if (!isNum(h) || h <= 0) { errors.push('Bar height ' + (i + 1) + ': write it in metres, like 1.30.'); return; }
+      if (h < 50 || h > 300) warnings.push('Bar height ' + (i + 1) + ': ' + decimal(h) + ' m looks unusual. Check it.');
+      if (prev !== null && h <= prev) errors.push('Bar heights must go up from left to right (' + decimal(h) + ' m comes after ' + decimal(prev) + ' m).');
+      prev = isNum(h) ? h : prev;
+    });
+    rowsMarks.forEach(function (marks, r) {
+      var out = false;
+      marks.forEach(function (m, i) {
+        if (!String(m == null ? '' : m).trim()) return;
+        var k = hjMark(m);
+        if (k === null) errors.push(labels[r] + ': "' + m + '" at bar ' + (i + 1) + ' — write O, XO, XXO, XXX or – (pass).');
+        else if (hs[i] === null) errors.push(labels[r] + ': write the bar height above column ' + (i + 1) + ' first.');
+        else if (out) warnings.push(labels[r] + ': has a mark after XXX (they were already out). Check it.');
+        if (k === 'XXX') out = true;
+      });
+    });
+    return { heights: hs, errors: errors, warnings: warnings };
+  }
+  // Who a typed name is, for a form: the Main or Reserve the tutor entered, or someone else (Saviour).
+  // The paper sheets have no "competitor" box, so this is worked out from the name.
+  function whoFor(config, event, form, name) {
+    var n = cleanName(name);
+    var key = n.toLowerCase();
+    var e = entryFor(config, event.id, form) || {};
+    if (!key) return { status: 'Main', student: null, name: '' };
+    if (e.mainName && cleanName(e.mainName).toLowerCase() === key) return { status: 'Main', student: e.main || null, name: cleanName(e.mainName) };
+    if (e.reserveName && cleanName(e.reserveName).toLowerCase() === key) return { status: 'Reserve', student: e.reserve || null, name: cleanName(e.reserveName) };
+    var hits = candidatesFor(config, event).filter(function (s) { return cleanName(s.name).toLowerCase() === key; });
+    var mine = hits.filter(function (s) { return s.form === form; });
+    return { status: e.mainName || e.reserveName ? 'Saviour' : 'Main', student: (mine[0] || hits[0] || {}).id || null, name: n };
+  }
+  // The printed POS column on the track sheet: 1, 2, 3 ... for the places that score, then "–".
+  function trackPosLabel(config, i) {
+    var sc = config.scoring || {};
+    var t = sc.table && sc.table.length ? sc.table : DEFAULT_TABLE;
+    return sc.mode === 'entrants' || i < t.length ? String(i + 1) : '–';
+  }
+  // One result row for a form from the name boxes and marks on a sheet. extra: { flag, hj }.
+  function entryRow(config, event, form, first, last, m, extra) {
+    var typed = joinName(first, last);
+    var flag = extra && FLAGS.indexOf(extra.flag) >= 0 ? extra.flag : '';
+    var hasMark = m.some(function (v) { return v !== null && v !== undefined; });
+    if (!typed && !hasMark && !flag) return { form: form, status: 'None', student: null, name: '', m: m };
+    var who = whoFor(config, event, form, typed);
+    if (!typed) { var e = entryFor(config, event.id, form) || {}; if (e.mainName) who = { status: 'Main', student: e.main || null, name: cleanName(e.mainName) }; }
+    var r = { form: form, status: who.status, student: who.student, name: who.name, m: m };
+    if (flag) r.flag = flag;
+    if (extra && extra.hj && extra.hj.length) r.hj = extra.hj;
+    return r;
+  }
+  function posName(config, i) { var p = trackPosLabel(config, i); return p === '–' ? 'Row ' + (i + 1) : 'Pos ' + p; }
+  // A track sheet, row by row in finishing order: [{ form, first, last, raw, flag, formText }] → one result row per
+  // form, plus the mistakes only this layout can have (no form group, a form twice, times out of finishing order).
+  function trackLines(config, event, lines) {
+    var errors = [], warnings = [], seen = {}, first = {}, prev = null;
+    lines.forEach(function (d, i) {
+      var P = posName(config, i);
+      var name = joinName(d.first, d.last);
+      var raw = String(d.raw || '');
+      if (d.formText && !d.form) { errors.push(P + ': "' + d.formText + '" is not a form group. Write it like ' + classLabel(config, event, config.forms[0]) + '.'); return; }
+      if ((name || raw || d.flag) && !d.form) { errors.push(P + (name ? ' (' + name + ')' : '') + ': write the form group.'); return; }
+      if (!d.form) return;
+      var L = classLabel(config, event, d.form);
+      if (seen[d.form] !== undefined) { errors.push(L + ' is written on two rows (' + seen[d.form] + ' and ' + P + '). Each form runs once.'); return; }
+      seen[d.form] = P; first[d.form] = i;
+      if (d.flags > 1) errors.push(P + ' (' + L + '): tick only one of DNS, DNF and DQ.');
+      if (d.flag && raw) errors.push(P + ' (' + L + '): ' + d.flag + ' is ticked but a time is written. Clear one of them.');
+      if (!d.flag && !raw && name) warnings.push(P + ' (' + L + '): no time, so no place or points. Write the time or tick DNS, DNF or DQ.');
+      var t = parseMark('track', raw);
+      if (isNum(t) && t > 0) {
+        if (prev && t < prev.t) warnings.push(P + ' (' + formatMark('track', t) + ') is faster than ' + prev.P + ' (' + formatMark('track', prev.t) + '). Check the finishing order.');
+        prev = { t: t, P: P };
+      }
+    });
+    var rows = config.forms.map(function (form) {
+      var i = first[form];
+      if (i === undefined) return { form: form, status: 'None', student: null, name: '', m: [null] };
+      var d = lines[i];
+      return entryRow(config, event, form, d.first, d.last, [parseMark('track', d.raw)], { flag: d.flag });
+    });
+    return { rows: rows, errors: errors, warnings: warnings, rowOf: first };
+  }
+  // A high jump sheet: the bar heights typed across the top and [{ form, first, last, marks[] }] → result rows
+  // (best height cleared as the mark, every height's O / X / – kept in hj) and the grid's mistakes.
+  function hjLines(config, event, heightText, lines) {
+    var pr = hjProblems(heightText, lines.map(function (d) { return d.marks; }), lines.map(function (d) { return classLabel(config, event, d.form); }));
+    var rows = lines.map(function (d) {
+      var marks = d.marks.map(function (x) { return hjMark(x) === null ? '' : x; });
+      return entryRow(config, event, d.form, d.first, d.last, [hjBest(pr.heights, marks)], { hj: hjPairs(pr.heights, marks) });
+    });
+    return { rows: rows, errors: pr.errors, warnings: pr.warnings };
+  }
+  // Result rows → the high jump grid: every bar height anyone jumped (left to right) and each row's marks.
+  // A result with no grid (e.g. from an iPad) shows its best height as an O.
+  function hjGrid(rows) {
+    var set = {};
+    var best = function (r) { return bestOf('field', { status: 'Main', m: r.m || [] }); };
+    rows.forEach(function (r) {
+      if (!r || r.status === 'None') return;
+      if (r.hj && r.hj.length) r.hj.forEach(function (p) { set[p[0]] = true; });
+      else if (best(r) !== null) set[best(r)] = true;
+    });
+    var heights = Object.keys(set).map(Number).sort(function (a, b) { return a - b; });
+    var marks = rows.map(function (r) {
+      var out = heights.map(function () { return ''; });
+      if (!r || r.status === 'None') return out;
+      if (r.hj && r.hj.length) r.hj.forEach(function (p) { out[heights.indexOf(p[0])] = p[1]; });
+      else if (best(r) !== null) out[heights.indexOf(best(r))] = 'O';
+      return out;
+    });
+    return { heights: heights, marks: marks };
+  }
+  // Result rows (one per form) → the rows of a track sheet in finishing order: placed by place, then anyone
+  // else who was written down (no time, DNS / DNF / DQ last).
+  function finishOrder(kind, rows) {
+    var rk = rank(kind, rows.map(function (r) { return { form: r.form, status: r.status, student: r.student, name: r.name, m: r.m && r.m.length ? r.m : [null] }; }));
+    var used = rk.rows.filter(function (r) { var o = rows[r.index]; return r.form && r.status !== 'None' && (r.best !== null || o.flag || cleanName(r.name)); });
+    used.sort(function (a, b) { return (a.place || 1e6) - (b.place || 1e6) || (rows[a.index].flag ? 1 : 0) - (rows[b.index].flag ? 1 : 0) || a.index - b.index; });
+    return used.map(function (r) { return rows[r.index]; });
+  }
+  // "7G1", "g1", "7 G1" → the form "G1" for this event (or '' if it is not one of the forms).
+  function formFromLabel(config, event, text) {
+    var k = norm(text);
+    if (!k) return '';
+    for (var i = 0; i < config.forms.length; i++) {
+      var f = config.forms[i];
+      if (norm(classLabel(config, event, f)) === k || norm(f) === k) return f;
+    }
+    return '';
+  }
 
   /* ------------------------------------------------------------------ ranking */
   function bestOf(kind, row) {
@@ -318,13 +526,19 @@
   function cleanRows(rows) {
     return rows.map(function (r) {
       var none = r.status === 'None' || (r.status === 'Saviour' && !cleanName(r.name) && !r.student && !hasAnyMark(r));
-      return {
+      var out = {
         form: String(r.form),
         status: none ? 'None' : STATUSES.indexOf(r.status) >= 0 ? r.status : 'None',
         student: none ? null : r.student ? String(r.student) : null,
         name: none ? '' : cleanName(r.name),
         m: r.m.map(function (v) { return none ? null : v === 'X' ? 'X' : isNum(v) ? Math.round(v) : null; }),
       };
+      // DNS / DNF / DQ ticked on a track sheet: a note on the row (no time, no place). Not part of the checksum.
+      if (!none && FLAGS.indexOf(r.flag) >= 0) out.flag = r.flag;
+      // High jump: the bar heights and O / X / – marks from the sheet, kept with the row. Not part of the checksum.
+      var hj = none ? null : cleanHj(r.hj);
+      if (hj) out.hj = hj;
+      return out;
     });
   }
   // What the checksum covers: every fact about the result. Names of listed students are display-only.
@@ -844,11 +1058,15 @@
     var byName = {};
     var su = table(t.students);
     su.rows.forEach(function (r, i) {
-      var name = cleanName(su.get(r, ['Name', 'Student name', 'Student']));
+      // Surname and first name are kept apart (the results sheets have a box for each); Name is "First Surname".
+      var last = cleanName(su.get(r, ['Surname', 'Last name', 'Family name']));
+      var first = cleanName(su.get(r, ['First name', 'Firstname', 'Given name']));
+      var name = cleanName(su.get(r, ['Name', 'Student name', 'Student'])) || cleanName(first + ' ' + last);
       if (!name) return;
+      if (!first && !last) { var sp = splitName(name); first = sp.first; last = sp.last; }
       var id = su.get(r, ['Student ID', 'ID']) || 'R' + (i + 2);
       if (studentIds[id]) { errors.push('Students: the ID "' + id + '" is used twice.'); return; }
-      var s = { id: id, name: name, year: normYear(su.get(r, ['Year'])) || '', form: su.get(r, ['Form']).toUpperCase().replace(/^\d+(\/\d+)?/, ''), gender: normGender(su.get(r, ['Gender'])) || '' };
+      var s = { id: id, name: name, first: first, last: last, year: normYear(su.get(r, ['Year'])) || '', form: su.get(r, ['Form']).toUpperCase().replace(/^\d+(\/\d+)?/, ''), gender: normGender(su.get(r, ['Gender'])) || '' };
       var sg = cleanName(su.get(r, ['Group']));
       if (sg) s.group = sg;
       // Years 12 and 13 compete together, but keep each student's real year for display (12F1, 13M3).
@@ -865,11 +1083,13 @@
     var entries = {};
     var en = table(t.entries);
     var unresolved = 0;
-    function resolve(val, ev) {
+    function resolve(val, ev, form) {
       var v = cleanName(val);
       if (!v) return null;
       if (studentIds[v]) return { id: v, name: students.filter(function (s) { return s.id === v; })[0].name };
       var list = (byName[norm(v)] || []).filter(function (s) { return !ev || !s.year || s.year === ev.year; });
+      var inForm = list.filter(function (s) { return s.form === form; });
+      if (inForm.length) list = inForm;
       if (list.length) return { id: list[0].id, name: list[0].name };
       unresolved++;
       return { id: null, name: v };
@@ -884,8 +1104,8 @@
       if (!eventIds[eid]) { warnings.push('Entries row ' + (i + 2) + ': event "' + eid + '" is not on the Events tab, so it was skipped.'); return; }
       if (forms.indexOf(form) < 0) { warnings.push('Entries row ' + (i + 2) + ': form "' + form + '" is not one of ' + forms.join(', ') + '.'); return; }
       var ev = events.filter(function (e) { return e.id === eid; })[0];
-      var main = resolve(en.get(r, ['Main', 'Main student']), ev);
-      var reserve = resolve(en.get(r, ['Reserve', 'Reserve student']), ev);
+      var main = resolve(en.get(r, ['Main', 'Main student']), ev, form);
+      var reserve = resolve(en.get(r, ['Reserve', 'Reserve student']), ev, form);
       entries[eid] = entries[eid] || {};
       entries[eid][form] = { main: main ? main.id : null, mainName: main ? main.name : '', reserve: reserve ? reserve.id : null, reserveName: reserve ? reserve.name : '' };
     });
@@ -1191,14 +1411,16 @@
   }
 
   return {
-    SCHEMA: SCHEMA, STATUSES: STATUSES, GENDERS: GENDERS, DEFAULT_HOUSES: DEFAULT_HOUSES, DEFAULT_FORMS: DEFAULT_FORMS, DEFAULT_YEARS: DEFAULT_YEARS, DEFAULT_TABLE: DEFAULT_TABLE,
+    SCHEMA: SCHEMA, STATUSES: STATUSES, FLAGS: FLAGS, GENDERS: GENDERS, DEFAULT_HOUSES: DEFAULT_HOUSES, DEFAULT_FORMS: DEFAULT_FORMS, DEFAULT_YEARS: DEFAULT_YEARS, DEFAULT_TABLE: DEFAULT_TABLE,
     CSV_HEAD: CSV_HEAD, OUTCOME_TEXT: OUTCOME_TEXT,
     fnv1a: fnv1a, parseMark: parseMark, formatMark: formatMark, rawMark: rawMark, csvMark: csvMark, cleanName: cleanName, slug: slug, norm: norm,
     bestOf: bestOf, rank: rank, recordCheck: recordCheck, beatsRecord: beatsRecord, pointsFor: pointsFor, validate: validate,
     canonical: canonical, hashPayload: hashPayload, makePayload: makePayload, makePayloadFrom: makePayloadFrom, stripEntry: stripEntry, verifyPayload: verifyPayload, mergeInto: mergeInto, rowsOf: rowsOf, payloadsOf: payloadsOf, combine: combine, ANY_STATION: ANY_STATION,
     RECORD_FLAG: RECORD_FLAG, recordFlag: recordFlag, isRecordFlag: isRecordFlag, confirmedRecordValues: confirmedRecordValues, recordConfirmed: recordConfirmed, warningFlags: warningFlags, currentRecord: currentRecord,
     eventOf: eventOf, yearOf: yearOf, houseOf: houseOf, classLabel: classLabel, studentName: studentName, entryFor: entryFor, stationEvents: stationEvents, stationIdsOf: stationIdsOf,
-    candidatesFor: candidatesFor, rosterFor: rosterFor, openRows: openRows,
+    candidatesFor: candidatesFor, rosterFor: rosterFor, openRows: openRows, splitName: splitName, joinName: joinName,
+    markParts: markParts, partsMark: partsMark, isHighJump: isHighJump, HJ_COLUMNS: HJ_COLUMNS, hjMark: hjMark, hjBest: hjBest, hjPairs: hjPairs, hjProblems: hjProblems,
+    whoFor: whoFor, trackPosLabel: trackPosLabel, formFromLabel: formFromLabel, entryRow: entryRow, posName: posName, trackLines: trackLines, hjLines: hjLines, hjGrid: hjGrid, finishOrder: finishOrder,
     toCsv: toCsv, parseCsv: parseCsv, payloadCsvRows: payloadCsvRows, payloadCsv: payloadCsv, payloadsFromCsv: payloadsFromCsv, localStamp: localStamp,
     toQR: toQR, fromQR: fromQR,
     buildConfig: buildConfig, normYear: normYear, normGender: normGender, normTime: normTime, toMins: toMins, mockTables: mockTables, sampleRows: sampleRows, rng: rng,

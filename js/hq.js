@@ -319,6 +319,7 @@ window.SD = window.SD || {};
   function saveEditor(ev, draft) {
     const rows = SD.entry.rows(C(), ev, draft);
     const v = J.validate(ev.kind, rows, C().records[ev.id], SD.entry.labelFor(C(), ev));
+    const c = SD.entry.check(C(), ev, draft); v.errors = c.errors.concat(v.errors); v.warnings = c.warnings.concat(v.warnings);
     if (v.errors.length) { toast(v.errors[0], 'bad'); return true; }
     const go = () => {
       const r = SD.hqdb.saveFromHQ(ev, rows, v.warnings.map((w) => 'Saved despite warning: ' + w));

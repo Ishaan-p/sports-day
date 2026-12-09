@@ -996,3 +996,101 @@ body.entry-app .toasts { top: calc(12px + env(safe-area-inset-top)); bottom: aut
   .lg-pts { grid-column: 1 / -1; }
   .lg-houses { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ---------- Results sheet laid out like the printed JC sheets (JC-TRACK-V1 / JC-FIELD-V1) ---------- */
+.paper-head { display: flex; gap: 8px; align-items: stretch; margin-bottom: 8px; flex-wrap: wrap; }
+.ph-title { display: grid; align-content: center; padding-right: 6px; }
+.ph-title small { font: 700 11px/1 var(--font-display); letter-spacing: .14em; text-transform: uppercase; color: var(--primary); }
+.ph-title b { font: 800 24px/1 var(--font-display); text-transform: uppercase; letter-spacing: .01em; }
+.ph-box { display: grid; grid-template-rows: auto 1fr; border: 1.5px solid var(--ink); border-radius: 4px; background: var(--surface); overflow: hidden; min-width: 120px; }
+.ph-box.grow { flex: 1 1 160px; }
+.ph-lab { background: var(--ink); color: #fff; font: 700 11px/1 var(--font-display); letter-spacing: .1em; text-transform: uppercase; padding: 4px 8px; }
+.ph-box > b { font: 800 22px/1 var(--font-display); text-transform: uppercase; padding: 6px 10px; align-self: center; }
+.ph-ticks { display: flex; gap: 10px; padding: 6px 10px; align-items: center; }
+.ph-tick { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; font-size: 14px; color: var(--muted); }
+.ph-tick::before { content: ""; width: 16px; height: 16px; border: 1.5px solid var(--ink-2); border-radius: 2px; background: var(--surface); }
+.ph-tick.on { color: var(--ink); }
+.ph-tick.on::before { background: var(--ink) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5 6.5 12 13 4.5' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3C/svg%3E") center/14px no-repeat; border-color: var(--ink); }
+.st-entry:has(.paper-head) .sheet-head h2 { display: none; }
+
+.entry-table.paper { border: 2px solid var(--ink); border-radius: 4px; border-collapse: collapse; }
+.entry-table.paper th { background: var(--surface); color: var(--ink); text-align: center; font: 700 12px/1.1 var(--font-display); letter-spacing: .06em; border: 1px solid var(--ink-2); padding: 5px 6px; vertical-align: middle; }
+.entry-table.paper th small { display: block; font: 500 10px/1.2 var(--font-body); letter-spacing: 0; text-transform: none; color: var(--muted); margin-top: 2px; }
+.entry-table.paper th .tsub { display: flex; justify-content: space-around; gap: 6px; }
+.entry-table.paper th .tsub i { font-style: normal; }
+.entry-table.paper thead tr.sub th { font-size: 12px; padding: 4px 6px; }
+.entry-table.paper td { border: 1px solid var(--line); padding: 3px 5px; }
+.entry-table.paper tbody tr td:first-child { box-shadow: inset 5px 0 0 var(--house, transparent); }
+.entry-table.paper td.fg { font: 800 18px/1 var(--font-display); text-align: center; width: 64px; background: color-mix(in srgb, var(--house) 13%, var(--surface)); }
+.entry-table.paper tbody tr:nth-child(3n) td { border-bottom: 2px solid var(--ink-2); }
+.entry-table.paper td.who { width: 112px; min-width: 112px; }
+.entry-table.paper .who-sel { width: 112px; font-size: 13px; padding: 0 4px; }
+.entry-table.paper td.nm { min-width: 120px; }
+.entry-table.paper .name-in { text-transform: uppercase; font-weight: 700; letter-spacing: .02em; }
+.entry-table.paper .name-in::placeholder, .fc-name::placeholder { text-transform: none; font-weight: 400; letter-spacing: 0; }
+.entry-table.paper td.att { width: auto; }
+.entry-table.paper td.num { text-align: center; min-width: 52px; }
+.entry-table.paper td.pts { color: var(--muted); font: 700 16px/1 var(--font-display); }
+.entry-table.paper tr.is-flag td { background: var(--surface-2); }
+.entry-table.paper tr.is-record td { background: var(--gold-soft); }
+.entry-table.paper tr.is-none td.nm, .entry-table.paper tr.is-none td.att { background: var(--surface-2); }
+
+/* boxes: [min] : [sec] . [1/100]   ·   [m] . [cm] [X] */
+.mk { display: flex; align-items: center; gap: 2px; justify-content: center; }
+.mk .pt { height: 36px; padding: 0 4px; border-radius: 4px; border: 1.5px solid var(--ink-2); background: var(--surface); text-align: center; font: 700 17px/1 var(--font-body); font-variant-numeric: tabular-nums; color: var(--ink); min-width: 0; }
+.mk .pt-min { width: 42px; } .mk .pt-sec { width: 48px; } .mk .pt-h { width: 44px; }
+.mk .pt-m { width: 40px; } .mk .pt-cm { width: 44px; }
+.mk .pt::placeholder { font: 500 11px/1 var(--font-body); color: var(--muted); opacity: .6; }
+.mk .pt:disabled { border-style: dashed; background: transparent; }
+.mk .sep { font: 900 20px/1 var(--font-body); color: var(--ink); width: 8px; text-align: center; }
+.mk.is-bad .pt { border-color: var(--bad); background: var(--bad-soft); }
+.mk.is-foul .pt { background: var(--bad-soft); border-color: var(--bad); }
+.mk .foul { width: 30px; height: 36px; margin-left: 3px; border-radius: 4px; }
+.flags { white-space: nowrap; text-align: center; }
+.tick { width: 34px; height: 34px; margin: 0 2px; border: 1.5px solid var(--ink-2); border-radius: 4px; background: var(--surface); font: 700 10px/1 var(--font-display); color: var(--muted); padding: 0; }
+.tick.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.tick:disabled { opacity: .4; }
+.paper-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.paper-foot b { color: var(--ink-2); }
+.st-entry .entry-table.paper td { padding: 2px 4px; }
+.st-entry .entry-table.paper .mk .pt, .st-entry .entry-table.paper .tick, .st-entry .entry-table.paper .mk .foul { height: 34px; }
+.entry-table.paper.is-track { min-width: 860px; }
+.entry-table.paper.is-field { min-width: 980px; }
+.entry-table.paper.is-open { min-width: 760px; }
+
+/* phone card */
+.fc-names { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.fc-name { text-transform: uppercase; }
+.fc-time { display: grid; gap: 4px; }
+.fc-time .fc-label small, .fc-mark small { font-weight: 500; text-transform: none; letter-spacing: 0; }
+.fc-time .mk { justify-content: flex-start; }
+.fc-time .mk .pt { height: 54px; font-size: 26px; }
+.fc-time .mk .pt-min { width: 64px; } .fc-time .mk .pt-sec { width: 76px; } .fc-time .mk .pt-h { width: 70px; }
+.fc-flags { display: flex; gap: 6px; margin-top: 4px; }
+.fc-flags .tick { width: auto; flex: 1; height: 38px; font-size: 13px; margin: 0; }
+.fc-mark .mk { justify-content: flex-start; flex-wrap: wrap; }
+.fc-mark .mk .pt { height: 46px; font-size: 19px; }
+.fc-mark { min-width: 0; }
+.fc-mark .mk .pt-m { width: 40px; } .fc-mark .mk .pt-cm { width: 48px; }
+.fc-mark .mk .foul { width: 100%; height: 30px; margin: 4px 0 0; }
+.fc-mark .mk .sep { width: 6px; }
+.form-card.is-flag { background: var(--surface-2); }
+
+/* Track sheet (JC-TRACK-V1): one row per finishing place — POS · PTS · Surname · Firstname · Form group · Time · Status */
+.entry-table.paper td.pos { font: 900 22px/1 var(--font-display); text-align: center; width: 52px; }
+.entry-table.paper.is-pos tbody tr td:first-child { box-shadow: none; }
+.entry-table.paper.is-pos tbody tr:nth-child(3n) td { border-bottom: 1px solid var(--line); }
+.entry-table.paper.is-pos td.fg-sel { width: 96px; padding: 3px; font: inherit; }
+.entry-table.paper.is-pos .fg-select { width: 92px; height: 36px; font: 800 16px/1 var(--font-display); text-align: center; text-transform: uppercase; }
+.entry-table.paper.is-pos tr.is-order td.pos { background: var(--warn-soft, #fff3cd); color: var(--bad); }
+
+/* High jump sheet (JC-HIGHJUMP-V1): bar heights across the top, O / X / – marks under each */
+.entry-table.paper.is-hj { min-width: 1180px; }
+.entry-table.paper th.hj-bar { font-size: 11px; letter-spacing: .02em; }
+.entry-table.paper th.hj-h { padding: 3px 2px; }
+.hj-ht, .hj-in { width: 52px; height: 34px; padding: 0 2px; border: 1.5px solid var(--ink-2); border-radius: 4px; background: var(--surface); color: var(--ink); text-align: center; font: 700 15px/1 var(--font-body); font-variant-numeric: tabular-nums; text-transform: uppercase; }
+.hj-ht { font-weight: 800; }
+.hj-ht::placeholder { color: var(--muted); opacity: .45; font-weight: 500; }
+.hj-ht.is-bad, .hj-in.is-bad { border-color: var(--bad); background: var(--bad-soft); }
+.entry-table.paper td.hj { padding: 2px; text-align: center; }
+.entry-table.paper.is-hj td.nm { min-width: 104px; }
