@@ -233,8 +233,40 @@
     var t = sc.table && sc.table.length ? sc.table : DEFAULT_TABLE;
     return sc.mode === 'entrants' || i < t.length ? String(i + 1) : '–';
   }
-  // One result row for a form from the name boxes and marks on a sheet. extra: { flag, hj }.
+  // The Main / Reserve / Saviour picker next to the name boxes (website and Sheet). Main or Reserve writes that
+  // student's Surname and Firstname in from the tutor's entries; Saviour leaves the boxes to type; Did not compete
+  // empties the row.
+  var WHO = ['Main', 'Reserve', 'Saviour', 'None'];
+  var WHO_LABEL = { Main: 'Main', Reserve: 'Reserve', Saviour: 'Saviour', None: 'Did not compete' };
+  function whoFromLabel(text) {
+    var k = norm(text);
+    if (!k) return '';
+    if (/^(didnotcompete|dnc|none|absent)$/.test(k)) return 'None';
+    for (var i = 0; i < 3; i++) if (norm(WHO[i]) === k || (k.length >= 3 && norm(WHO[i]).indexOf(k) === 0)) return WHO[i];
+    return '';
+  }
+  // Surname and Firstname for a student: the Students tab's own columns when the student is known (by ID, or by
+  // the full name), otherwise the name split as first word | the rest ("Noor Al Sayed" → Noor | Al Sayed).
+  function nameBoxes(config, id, name) {
+    var x = ix(config);
+    var s = id ? x.students[id] : null;
+    if (!s && name) {
+      if (!x.byName) { x.byName = {}; config.students.forEach(function (t) { var k = norm(t.name); if (!x.byName[k]) x.byName[k] = t; }); }
+      s = x.byName[norm(name)] || null;
+    }
+    if (s && (s.first || s.last) && (!name || norm(name) === norm(s.name))) return { first: s.first || '', last: s.last || '' };
+    return splitName(name || (s ? s.name : ''));
+  }
+  // The names the picker writes in for a form: who = 'Main' or 'Reserve' (anything else: empty boxes).
+  function entryNames(config, event, form, who) {
+    var e = (form && entryFor(config, event.id, form)) || {};
+    if (who === 'Main' && e.mainName) return nameBoxes(config, e.main, e.mainName);
+    if (who === 'Reserve' && e.reserveName) return nameBoxes(config, e.reserve, e.reserveName);
+    return { first: '', last: '' };
+  }
+  // One result row for a form from the name boxes and marks on a sheet. extra: { flag, hj, who }.
   function entryRow(config, event, form, first, last, m, extra) {
+    if (extra && extra.who === 'None') return { form: form, status: 'None', student: null, name: '', m: m };
     var typed = joinName(first, last);
     var flag = extra && FLAGS.indexOf(extra.flag) >= 0 ? extra.flag : '';
     var hasMark = m.some(function (v) { return v !== null && v !== undefined; });
@@ -255,6 +287,7 @@
       var P = posName(config, i);
       var name = joinName(d.first, d.last);
       var raw = String(d.raw || '');
+      if (d.who === 'None' && !name && !raw && !d.flag) return;
       if (d.formText && !d.form) { errors.push(P + ': "' + d.formText + '" is not a form group. Write it like ' + classLabel(config, event, config.forms[0]) + '.'); return; }
       if ((name || raw || d.flag) && !d.form) { errors.push(P + (name ? ' (' + name + ')' : '') + ': write the form group.'); return; }
       if (!d.form) return;
@@ -274,7 +307,7 @@
       var i = first[form];
       if (i === undefined) return { form: form, status: 'None', student: null, name: '', m: [null] };
       var d = lines[i];
-      return entryRow(config, event, form, d.first, d.last, [parseMark('track', d.raw)], { flag: d.flag });
+      return entryRow(config, event, form, d.first, d.last, [parseMark('track', d.raw)], { flag: d.flag, who: d.who });
     });
     return { rows: rows, errors: errors, warnings: warnings, rowOf: first };
   }
@@ -284,7 +317,7 @@
     var pr = hjProblems(heightText, lines.map(function (d) { return d.marks; }), lines.map(function (d) { return classLabel(config, event, d.form); }));
     var rows = lines.map(function (d) {
       var marks = d.marks.map(function (x) { return hjMark(x) === null ? '' : x; });
-      return entryRow(config, event, d.form, d.first, d.last, [hjBest(pr.heights, marks)], { hj: hjPairs(pr.heights, marks) });
+      return entryRow(config, event, d.form, d.first, d.last, [hjBest(pr.heights, marks)], { hj: hjPairs(pr.heights, marks), who: d.who });
     });
     return { rows: rows, errors: pr.errors, warnings: pr.warnings };
   }
@@ -1420,6 +1453,7 @@
     eventOf: eventOf, yearOf: yearOf, houseOf: houseOf, classLabel: classLabel, studentName: studentName, entryFor: entryFor, stationEvents: stationEvents, stationIdsOf: stationIdsOf,
     candidatesFor: candidatesFor, rosterFor: rosterFor, openRows: openRows, splitName: splitName, joinName: joinName,
     markParts: markParts, partsMark: partsMark, isHighJump: isHighJump, HJ_COLUMNS: HJ_COLUMNS, hjMark: hjMark, hjBest: hjBest, hjPairs: hjPairs, hjProblems: hjProblems,
+    WHO: WHO, WHO_LABEL: WHO_LABEL, whoFromLabel: whoFromLabel, nameBoxes: nameBoxes, entryNames: entryNames,
     whoFor: whoFor, trackPosLabel: trackPosLabel, formFromLabel: formFromLabel, entryRow: entryRow, posName: posName, trackLines: trackLines, hjLines: hjLines, hjGrid: hjGrid, finishOrder: finishOrder,
     toCsv: toCsv, parseCsv: parseCsv, payloadCsvRows: payloadCsvRows, payloadCsv: payloadCsv, payloadsFromCsv: payloadsFromCsv, localStamp: localStamp,
     toQR: toQR, fromQR: fromQR,

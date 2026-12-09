@@ -33,21 +33,12 @@ window.SD = window.SD || {};
   };
 
   /* ---------- names ---------- */
-  const studentById = (config, id) => (id ? config.students.find((s) => s.id === id) : null);
-  // Surname and first name for a student ID (from the Students list) or a stored full name.
-  function nameParts(config, id, name) {
-    const s = studentById(config, id);
-    if (s && J.cleanName(s.name).toLowerCase() === J.cleanName(name || s.name).toLowerCase()) {
-      if (s.first || s.last) return { first: s.first || '', last: s.last || '' };
-      return J.splitName(s.name);
-    }
-    return J.splitName(name || '');
-  }
-  // The tutor's Main for a form fills the name boxes before anything is typed (overwrite it if someone else competes).
-  const mainParts = (config, ev, form) => {
-    const e = J.entryFor(config, ev.id, form) || {};
-    return e.mainName ? nameParts(config, e.main, e.mainName) : { first: '', last: '' };
-  };
+  // Surname and Firstname for a student ID or a stored full name: the Students tab's own columns, else split.
+  const nameParts = (config, id, name) => J.nameBoxes(config, id, name);
+  // The Main / Reserve / Saviour picker: Main or Reserve writes the tutor's entry in; Saviour leaves the boxes empty.
+  const whoNames = (config, ev, form, who) => J.entryNames(config, ev, form, who);
+  const mainParts = (config, ev, form) => whoNames(config, ev, form, 'Main');
+  const whoOf = (r) => (r && J.WHO.indexOf(r.status) >= 0 ? r.status : 'Main');
   const candidates = (config, ev) => J.candidatesFor(config, ev);
   const lastOf = (s) => s.last || J.splitName(s.name).last;
   const firstOf = (s) => (s.last || s.first ? s.first || '' : J.splitName(s.name).first);
@@ -59,10 +50,10 @@ window.SD = window.SD || {};
   // track: { pos: 1, form, first, last, parts[[min, sec, 1/100]], raw[1], flag }   one per finishing place
   // hj:    { form, first, last, hts[], hj[] }    one per form; hts = the bar heights (the same on every row)
   // open:  { form, student, name, parts, raw, flag }                              trials
-  const blankField = (ev, form) => Object.assign({ form, first: '', last: '', flag: '' }, fromMarks(ev, []));
-  const blankPos = (ev) => Object.assign({ pos: 1, form: '', first: '', last: '', flag: '' }, fromMarks(ev, []));
+  const blankField = (ev, form) => Object.assign({ form, who: 'Main', first: '', last: '', flag: '' }, fromMarks(ev, []));
+  const blankPos = (ev) => Object.assign({ pos: 1, form: '', who: 'Main', first: '', last: '', flag: '' }, fromMarks(ev, []));
   const blankOpen = (ev) => Object.assign({ form: '', status: 'Main', student: null, name: '', first: '', last: '', flag: '' }, fromMarks(ev, []));
-  const blankHJ = (form, hts) => ({ form, first: '', last: '', hts: hts.slice(), hj: Array(hts.length).fill('') });
+  const blankHJ = (form, hts) => ({ form, who: 'Main', first: '', last: '', hts: hts.slice(), hj: Array(hts.length).fill('') });
 
   function fixOpen(ev, d) {
     const o = Object.assign({ form: '', status: 'Main', student: null, name: '', flag: '' }, d);
@@ -79,7 +70,7 @@ window.SD = window.SD || {};
     return draft.map((d) => {
       const name = d.first !== undefined || d.last !== undefined ? J.joinName(d.first, d.last) : d.name || '';
       const m = (d.raw || []).map((r) => J.parseMark(ev.kind, r));
-      return { form: d.form || '', status: d.status === 'None' ? 'None' : 'Main', student: d.student || null, name, m: m.length ? m : [null], flag: d.flag || '' };
+      return { form: d.form || '', status: J.WHO.indexOf(d.status) >= 0 ? d.status : 'Main', student: d.student || null, name, m: m.length ? m : [null], flag: d.flag || '' };
     });
   }
   // Brings any draft into the shape the current layout uses.
@@ -100,12 +91,12 @@ window.SD = window.SD || {};
       const d = list.find((x) => x && x.form === form);
       if (!d) return Object.assign(blankField(ev, form), mainParts(config, ev, form));
       const r = legacyRows(ev, [d])[0];
-      return Object.assign(blankField(ev, form), r.status === 'None' ? {} : nameParts(config, r.student, r.name), fromMarks(ev, r.m));
+      return Object.assign(blankField(ev, form), { who: whoOf(r) }, r.status === 'None' ? {} : nameParts(config, r.student, r.name), fromMarks(ev, r.m));
     });
   }
   // Result rows (one per form) → track rows in finishing order (JCSD.finishOrder), then blank rows.
   function posRows(config, ev, formRows) {
-    const out = J.finishOrder(ev.kind, formRows).map((r) => Object.assign(blankPos(ev), { form: r.form, flag: r.flag || '' }, nameParts(config, r.student, r.name), fromMarks(ev, r.m)));
+    const out = J.finishOrder(ev.kind, formRows).map((r) => Object.assign(blankPos(ev), { form: r.form, who: whoOf(r), flag: r.flag || '' }, nameParts(config, r.student, r.name), fromMarks(ev, r.m)));
     while (out.length < config.forms.length) out.push(blankPos(ev));
     return out;
   }
@@ -119,6 +110,7 @@ window.SD = window.SD || {};
       const r = byForm[i];
       const d = blankHJ(form, hts);
       if (!r) return Object.assign(d, mainParts(config, ev, form));
+      d.who = whoOf(r);
       if (r.status === 'None') return d;
       g.marks[i].forEach((m, k) => { d.hj[k] = m; });
       return Object.assign(d, nameParts(config, r.student, r.name));
@@ -149,7 +141,7 @@ window.SD = window.SD || {};
     return config.forms.map((form) => {
       const r = got.find((x) => x.form === form);
       if (!r) return Object.assign(blankField(ev, form), mainParts(config, ev, form));
-      return Object.assign(blankField(ev, form), r.status === 'None' ? {} : nameParts(config, r.student, r.name), fromMarks(ev, r.m));
+      return Object.assign(blankField(ev, form), { who: whoOf(r) }, r.status === 'None' ? {} : nameParts(config, r.student, r.name), fromMarks(ev, r.m));
     });
   }
 
@@ -157,9 +149,9 @@ window.SD = window.SD || {};
   // The paper layouts read by the shared rules (the Google Sheet entry tabs use the same ones).
   function read(config, ev, list) {
     const lay = layoutOf(config, ev);
-    if (lay === 'track') return J.trackLines(config, ev, list.map((d) => ({ form: d.form, first: d.first, last: d.last, raw: d.raw[0], flag: d.flag })));
-    if (lay === 'hj') return J.hjLines(config, ev, list[0] ? list[0].hts : [], list.map((d) => ({ form: d.form, first: d.first, last: d.last, marks: d.hj })));
-    return { rows: list.map((d) => J.entryRow(config, ev, d.form, d.first, d.last, d.raw.map((v) => J.parseMark(ev.kind, v)))), errors: [], warnings: [] };
+    if (lay === 'track') return J.trackLines(config, ev, list.map((d) => ({ form: d.form, who: d.who, first: d.first, last: d.last, raw: d.raw[0], flag: d.flag })));
+    if (lay === 'hj') return J.hjLines(config, ev, list[0] ? list[0].hts : [], list.map((d) => ({ form: d.form, who: d.who, first: d.first, last: d.last, marks: d.hj })));
+    return { rows: list.map((d) => J.entryRow(config, ev, d.form, d.first, d.last, d.raw.map((v) => J.parseMark(ev.kind, v)), { who: d.who })), errors: [], warnings: [] };
   }
 
   // The result rows to save: one per form (a form not written on the track sheet "did not compete").
@@ -197,41 +189,59 @@ window.SD = window.SD || {};
     return J.FLAGS.map((f) => `<button type="button" class="tick ${d.flag === f ? 'on' : ''}" data-flag="${f}" aria-pressed="${d.flag === f}" aria-label="${f} for ${esc(who)}" title="${{ DNS: 'Did not start', DNF: 'Did not finish', DQ: 'Disqualified' }[f]}" ${off ? 'disabled' : ''}><span>${f}</span></button>`).join('');
   }
   function nameBoxes(d, i, uid, label, cls) {
-    return [`<input class="name-in nm-last ${cls || ''}" id="${uid}-last-${i}" data-f="last" list="${uid}-students" placeholder="Surname" aria-label="Surname for ${esc(label)}" value="${esc(d.last)}" autocomplete="off" autocapitalize="characters" spellcheck="false">`,
-      `<input class="name-in nm-first ${cls || ''}" id="${uid}-first-${i}" data-f="first" placeholder="Firstname" aria-label="First name for ${esc(label)}" value="${esc(d.first)}" autocomplete="off" autocapitalize="characters" spellcheck="false">`];
+    const off = d.who === 'None' ? 'disabled' : '';
+    return [`<input class="name-in nm-last ${cls || ''}" id="${uid}-last-${i}" data-f="last" list="${uid}-students" placeholder="Surname" aria-label="Surname for ${esc(label)}" value="${esc(d.last)}" autocomplete="off" autocapitalize="characters" spellcheck="false" ${off}>`,
+      `<input class="name-in nm-first ${cls || ''}" id="${uid}-first-${i}" data-f="first" placeholder="Firstname" aria-label="First name for ${esc(label)}" value="${esc(d.first)}" autocomplete="off" autocapitalize="characters" spellcheck="false" ${off}>`];
+  }
+  // Main / Reserve / Saviour / Did not compete. Main and Reserve show the tutor's names for the row's form.
+  function whoSelect(config, ev, d, i, uid, cls) {
+    const e = (d.form && J.entryFor(config, ev.id, d.form)) || {};
+    const who = d.who || 'Main';
+    const opt = (v, text) => `<option value="${v}" ${who === v ? 'selected' : ''}>${esc(text)}</option>`;
+    return `<select class="who-sel ${cls || ''}" id="${uid}-who-${i}" data-f="who" aria-label="Main, Reserve or Saviour for row ${i + 1}">
+        ${opt('Main', e.mainName ? 'Main · ' + e.mainName : 'Main')}
+        ${opt('Reserve', e.reserveName ? 'Reserve · ' + e.reserveName : 'Reserve')}
+        ${opt('Saviour', 'Saviour')}
+        ${opt('None', 'Did not compete')}
+      </select>`;
   }
   function formSelect(config, ev, d, i, uid, cls) {
     return `<select class="${cls || ''}" id="${uid}-form-${i}" data-f="form" aria-label="Form group for row ${i + 1}"><option value="">–</option>${config.forms.map((f) => `<option value="${f}" ${d.form === f ? 'selected' : ''}>${esc(J.classLabel(config, ev, f))}</option>`).join('')}</select>`;
   }
-  const hjBox = (d, i, k, uid, label) => `<input class="hj-in" id="${uid}-hj-${i}-${k}" data-f="hj" data-k="${k}" maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="next" aria-label="${esc(label)} at bar ${k + 1}${d.hts[k] ? ' (' + esc(d.hts[k]) + ' m)' : ''}" value="${esc(d.hj[k] || '')}">`;
+  const hjBox = (d, i, k, uid, label) => `<input class="hj-in" id="${uid}-hj-${i}-${k}" data-f="hj" data-k="${k}" ${d.who === 'None' ? 'disabled' : ''} maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="next" aria-label="${esc(label)} at bar ${k + 1}${d.hts[k] ? ' (' + esc(d.hts[k]) + ' m)' : ''}" value="${esc(d.hj[k] || '')}">`;
 
   /* ---------- rows ---------- */
   function trackRowHtml(config, ev, d, i, uid) {
     const P = J.trackPosLabel(config, i);
     const label = (P === '–' ? 'Row ' + (i + 1) : 'Pos ' + P) + (d.form ? ' ' + J.classLabel(config, ev, d.form) : '');
-    return `<tr data-i="${i}" class="${d.flag ? 'is-flag' : ''}">
+    const none = d.who === 'None';
+    return `<tr data-i="${i}" class="${d.flag ? 'is-flag' : ''} ${none ? 'is-none' : ''}">
       <td class="pos">${esc(P)}</td>
       <td class="num pts" data-c="pts"></td>
+      <td class="who">${whoSelect(config, ev, d, i, uid)}</td>
       ${nameBoxes(d, i, uid, label).map((b) => `<td class="nm">${b}</td>`).join('')}
       <td class="fg fg-sel ${d.form ? 'h-' + esc(d.form.charAt(0)) : ''}">${formSelect(config, ev, d, i, uid, 'fg-select')}</td>
-      <td class="att">${markHtml(ev, d, i, 0, uid, !!d.flag, label)}</td>
-      <td class="flags">${flagsHtml(d, '', label)}</td>
+      <td class="att">${markHtml(ev, d, i, 0, uid, !!d.flag || none, label)}</td>
+      <td class="flags">${flagsHtml(d, none, label)}</td>
     </tr>`;
   }
   function fieldRowHtml(config, ev, d, i, uid) {
     const label = J.classLabel(config, ev, d.form);
-    return `<tr data-i="${i}" class="h-${esc(d.form.charAt(0))}">
+    const none = d.who === 'None';
+    return `<tr data-i="${i}" class="h-${esc(d.form.charAt(0))} ${none ? 'is-none' : ''}">
       <td class="fg">${esc(label)}</td>
+      <td class="who">${whoSelect(config, ev, d, i, uid)}</td>
       ${nameBoxes(d, i, uid, label).map((b) => `<td class="nm">${b}</td>`).join('')}
-      ${Array.from({ length: markCount(ev) }, (_, k) => `<td class="att">${markHtml(ev, d, i, k, uid, false, label)}</td>`).join('')}
+      ${Array.from({ length: markCount(ev) }, (_, k) => `<td class="att">${markHtml(ev, d, i, k, uid, none, label)}</td>`).join('')}
       <td class="best num" data-c="best">–</td>
       <td class="num pos" data-c="place">–</td>
     </tr>`;
   }
   function hjRowHtml(config, ev, d, i, uid) {
     const label = J.classLabel(config, ev, d.form);
-    return `<tr data-i="${i}" class="h-${esc(d.form.charAt(0))}">
+    return `<tr data-i="${i}" class="h-${esc(d.form.charAt(0))} ${d.who === 'None' ? 'is-none' : ''}">
       <td class="fg">${esc(label)}</td>
+      <td class="who">${whoSelect(config, ev, d, i, uid)}</td>
       ${nameBoxes(d, i, uid, label).map((b) => `<td class="nm">${b}</td>`).join('')}
       ${d.hj.map((_, k) => `<td class="hj">${hjBox(d, i, k, uid, label)}</td>`).join('')}
       <td class="best num" data-c="best">–</td>
@@ -264,15 +274,16 @@ window.SD = window.SD || {};
     const label = track ? (P === '–' ? 'Row ' + (i + 1) : 'Pos ' + P) : J.classLabel(config, ev, d.form);
     const house = d.form ? J.houseOf(config, d.form) : { name: '' };
     const marks = track
-      ? `<div class="fc-time"><span class="fc-label">Time <small>min : sec . 1/100</small></span>${markHtml(ev, d, i, 0, uid, !!d.flag, label)}<span class="fc-label">Status</span><div class="fc-flags">${flagsHtml(d, '', label)}</div></div>`
-      : `<div class="fc-marks n${markCount(ev)}">${Array.from({ length: markCount(ev) }, (_, k) => `<div class="fc-mark"><span>${markLabel(ev, k)} <small>metres . cm</small></span>${markHtml(ev, d, i, k, uid, false, label)}</div>`).join('')}</div>`;
+      ? `<div class="fc-time"><span class="fc-label">Time <small>min : sec . 1/100</small></span>${markHtml(ev, d, i, 0, uid, !!d.flag || d.who === 'None', label)}<span class="fc-label">Status</span><div class="fc-flags">${flagsHtml(d, d.who === 'None', label)}</div></div>`
+      : `<div class="fc-marks n${markCount(ev)}">${Array.from({ length: markCount(ev) }, (_, k) => `<div class="fc-mark"><span>${markLabel(ev, k)} <small>metres . cm</small></span>${markHtml(ev, d, i, k, uid, d.who === 'None', label)}</div>`).join('')}</div>`;
     const nav = (k) => (track ? (J.trackPosLabel(config, k) === '–' ? 'Row ' + (k + 1) : 'Pos ' + J.trackPosLabel(config, k)) : J.classLabel(config, ev, config.forms[k]));
-    return `<div class="form-card ${d.form ? 'h-' + esc(d.form.charAt(0)) : ''} ${d.flag ? 'is-flag' : ''}" data-i="${i}">
+    return `<div class="form-card ${d.form ? 'h-' + esc(d.form.charAt(0)) : ''} ${d.flag ? 'is-flag' : ''} ${d.who === 'None' ? 'is-none' : ''}" data-i="${i}">
       <div class="fc-head"><span class="fc-form">${esc(label)}</span><span class="fc-house">${esc(house.name)}</span>
         ${track ? '<span class="fc-place"><small>Pts</small><b data-c="pts">–</b></span>' : '<span class="fc-place"><small>Position</small><b data-c="place">–</b></span>'}</div>
-      <span class="fc-label">Student name</span>
-      <div class="fc-names">${nameBoxes(d, i, uid, label, 'fc-name').join('')}</div>
       ${track ? `<label class="fc-label" for="${uid}-form-${i}">Form group</label>${formSelect(config, ev, d, i, uid, 'fc-select')}` : ''}
+      <label class="fc-label" for="${uid}-who-${i}">Student name <small>Main · Reserve · Saviour</small></label>
+      ${whoSelect(config, ev, d, i, uid, 'fc-select')}
+      <div class="fc-names">${nameBoxes(d, i, uid, label, 'fc-name').join('')}</div>
       ${marks}
       ${track ? '' : '<div class="fc-best">Best <b data-c="best">–</b></div>'}
       <div class="fc-nav"><button type="button" class="btn ghost" data-goform="${i - 1}" ${i === 0 ? 'disabled' : ''}>${SD.ui.icon('left')}${i > 0 ? esc(nav(i - 1)) : ''}</button><span class="muted sm">${i + 1} of ${n}</span><button type="button" class="btn ghost" data-goform="${i + 1}" ${i >= n - 1 ? 'disabled' : ''}>${i < n - 1 ? esc(nav(i + 1)) : ''}${SD.ui.icon('right')}</button></div>
@@ -333,15 +344,15 @@ window.SD = window.SD || {};
     }
     let thead;
     if (lay === 'track') {
-      thead = `<tr><th class="pos" rowspan="2">Pos</th><th class="num" rowspan="2">Pts<small>auto</small></th><th class="sn" colspan="2">Student name</th><th class="fg" rowspan="2">Form group<small>e.g. 7G1 · 10S3</small></th><th class="att" rowspan="2">Time<small class="tsub"><i>min</i><i>sec</i><i>1/100</i></small></th><th class="flags" rowspan="2">Status<small class="tsub"><i>DNS</i><i>DNF</i><i>DQ</i></small></th></tr>
-        <tr class="sub"><th>Surname</th><th>Firstname</th></tr>`;
+      thead = `<tr><th class="pos" rowspan="2">Pos</th><th class="num" rowspan="2">Pts<small>auto</small></th><th class="sn" colspan="3">Student name</th><th class="fg" rowspan="2">Form group<small>e.g. 7G1 · 10S3</small></th><th class="att" rowspan="2">Time<small class="tsub"><i>min</i><i>sec</i><i>1/100</i></small></th><th class="flags" rowspan="2">Status<small class="tsub"><i>DNS</i><i>DNF</i><i>DQ</i></small></th></tr>
+        <tr class="sub"><th class="who">Main / Reserve<br>/ Saviour</th><th>Surname</th><th>Firstname</th></tr>`;
     } else if (lay === 'hj') {
       const hts = draft[0] ? draft[0].hts : [];
-      thead = `<tr><th class="fg" rowspan="2">Form<br>group</th><th class="sn" colspan="2">Student name</th><th class="hj-bar" colspan="${hts.length}">Bar height (metres) — write each new height left to right · marks: O clear · X fail · – pass</th><th class="num" rowspan="2">Best<small>metres</small></th><th class="num" rowspan="2">Position<small>ties: =3 · auto</small></th></tr>
-        <tr class="sub"><th>Surname</th><th>Firstname</th>${hts.map((h, k) => `<th class="hj-h"><input class="hj-ht" id="${uid}-ht-${k}" data-f="ht" data-k="${k}" inputmode="decimal" maxlength="5" placeholder="${k === 0 ? '1.30' : ''}" aria-label="Bar height ${k + 1} in metres" value="${esc(h)}" autocomplete="off"></th>`).join('')}</tr>`;
+      thead = `<tr><th class="fg" rowspan="2">Form<br>group</th><th class="sn" colspan="3">Student name</th><th class="hj-bar" colspan="${hts.length}">Bar height (metres) — write each new height left to right · marks: O clear · X fail · – pass</th><th class="num" rowspan="2">Best<small>metres</small></th><th class="num" rowspan="2">Position<small>ties: =3 · auto</small></th></tr>
+        <tr class="sub"><th class="who">Main / Reserve<br>/ Saviour</th><th>Surname</th><th>Firstname</th>${hts.map((h, k) => `<th class="hj-h"><input class="hj-ht" id="${uid}-ht-${k}" data-f="ht" data-k="${k}" inputmode="decimal" maxlength="5" placeholder="${k === 0 ? '1.30' : ''}" aria-label="Bar height ${k + 1} in metres" value="${esc(h)}" autocomplete="off"></th>`).join('')}</tr>`;
     } else {
-      thead = `<tr><th class="fg" rowspan="2">Form<br>group</th><th class="sn" colspan="2">Student name</th>${Array.from({ length: markCount(ev) }, (_, k) => `<th class="att" rowspan="2">Attempt ${k + 1}<small>metres</small></th>`).join('')}<th class="num" rowspan="2">Best<small>metres</small></th><th class="num" rowspan="2">Position<small>ties: =3 · auto</small></th></tr>
-        <tr class="sub"><th>Surname</th><th>Firstname</th></tr>`;
+      thead = `<tr><th class="fg" rowspan="2">Form<br>group</th><th class="sn" colspan="3">Student name</th>${Array.from({ length: markCount(ev) }, (_, k) => `<th class="att" rowspan="2">Attempt ${k + 1}<small>metres</small></th>`).join('')}<th class="num" rowspan="2">Best<small>metres</small></th><th class="num" rowspan="2">Position<small>ties: =3 · auto</small></th></tr>
+        <tr class="sub"><th class="who">Main / Reserve<br>/ Saviour</th><th>Surname</th><th>Firstname</th></tr>`;
     }
     return `<div class="sheet-wrap" data-uid="${uid}">${lists(config, ev, uid)}${paperHead(config, ev)}<div class="table-wrap">
         <table class="entry-table paper ${lay === 'track' ? 'is-track is-pos' : lay === 'hj' ? 'is-field is-hj' : 'is-field'}">
@@ -427,8 +438,25 @@ window.SD = window.SD || {};
       tr.outerHTML = tr.classList.contains('form-card') ? cardHtml(ctx.config, ev, d, i, uid, current().length) : rowHtml(ctx.config, ev, d, i, uid);
       return box.querySelector(`[data-i="${i}"]`);
     };
-    // A form group chosen on a track row with no name yet: write in the tutor's Main for that form.
-    const fillMain = (d) => { if (d.form && !J.cleanName(d.first) && !J.cleanName(d.last)) Object.assign(d, mainParts(ctx.config, ev, d.form)); };
+    // A form group chosen on a track row: the picker (Main / Reserve) writes that form's student in, unless
+    // someone else's name has already been typed.
+    const refill = (d, form) => {
+      const old = whoNames(ctx.config, ev, d.form, d.who);
+      const had = J.joinName(d.first, d.last);
+      d.form = form;
+      if ((d.who === 'Main' || d.who === 'Reserve') && (!had || J.norm(had) === J.norm(J.joinName(old.first, old.last)))) Object.assign(d, whoNames(ctx.config, ev, d.form, d.who));
+    };
+    // After a name is typed or picked: set the picker to Main or Reserve if it is that student, otherwise Saviour.
+    const matchWho = (d, row) => {
+      const nm = J.norm(J.joinName(d.first, d.last));
+      if (!nm || d.who === 'None') return;
+      const e = (d.form && J.entryFor(ctx.config, ev.id, d.form)) || {};
+      const w = e.mainName && J.norm(e.mainName) === nm ? 'Main' : e.reserveName && J.norm(e.reserveName) === nm ? 'Reserve' : 'Saviour';
+      if (w === d.who) return;
+      d.who = w;
+      const ws = row && row.querySelector('select[data-f=who]');
+      if (ws) ws.value = w;
+    };
 
     box.addEventListener('click', (e) => {
       const add = e.target.closest('[data-add-row]');
@@ -544,6 +572,7 @@ window.SD = window.SD || {};
             if (nx) nx.focus();
           }
         }
+        matchWho(d, t.closest('[data-i]'));
       });
       ctx.onChange();
     });
@@ -573,9 +602,26 @@ window.SD = window.SD || {};
         }
         return;
       }
+      if (t.dataset.f === 'who') { // Main / Reserve write the tutor's names in; Saviour empties the boxes to type
+        const { draft, i, tr } = update(t, (d) => {
+          d.who = t.value;
+          if (d.who === 'Main' || d.who === 'Reserve') Object.assign(d, whoNames(ctx.config, ev, d.form, d.who));
+          else { d.first = ''; d.last = ''; }
+          if (d.who === 'None') {
+            d.flag = '';
+            if (d.raw) { d.raw = d.raw.map(() => ''); d.parts = d.parts.map((p) => p.map(() => '')); }
+            if (d.hj) d.hj = d.hj.map(() => '');
+          }
+        });
+        const row = redrawRow(tr, draft[i], i);
+        ctx.onChange();
+        const nx = row && (t.value === 'Saviour' || !J.joinName(draft[i].first, draft[i].last) ? row.querySelector('input[data-f=last]:not([disabled])') : row.querySelector('input[data-f=p]:not([disabled]), input[data-f=hj]:not([disabled])'));
+        if (nx) nx.focus();
+        return;
+      }
       if (t.dataset.f !== 'form') return;
       if (lay === 'open') { update(t, (d) => { d.form = t.value; }); ctx.onChange(); return; }
-      const { draft, i, tr } = update(t, (d) => { d.form = t.value; fillMain(d); });
+      const { draft, i, tr } = update(t, (d) => { refill(d, t.value); matchWho(d, null); });
       const row = redrawRow(tr, draft[i], i);
       ctx.onChange();
       const nx = row && row.querySelector('input[data-f=p]:not([disabled])');
